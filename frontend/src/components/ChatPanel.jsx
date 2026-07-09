@@ -4,7 +4,7 @@ import axios from "axios";
 import { getSocket } from "../lib/socket";
 import { fmtDateTime } from "../utils/date";
 
-export default function ChatPanel({ sampleId, sampleCode, senderName, senderRole, onClose, onRead }) {
+export default function ChatPanel({ sampleId, sampleCode, senderName, senderRole, onClose, onRead, stepNotes = [] }) {
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -43,7 +43,7 @@ export default function ChatPanel({ sampleId, sampleCode, senderName, senderRole
   // Marcar como leídos al abrir
   useEffect(() => {
     if (!sampleId) return;
-    if (senderRole === "analyst" || senderRole === "jefe_turno") {
+    if (senderRole === "analyst") {
       axios.put(`/api/chat/${sampleId}/read`).catch(() => {});
       onRead?.(sampleId);
     }
@@ -70,11 +70,11 @@ export default function ChatPanel({ sampleId, sampleCode, senderName, senderRole
       } else {
         setPendingCount(n => n + 1);
       }
-      if ((senderRole === "analyst" || senderRole === "jefe_turno") && msg.sender_role === "operator") {
+      if (senderRole === "analyst" && msg.sender_role === "operator") {
         axios.put(`/api/chat/${sampleId}/read`).catch(() => {});
         onRead?.(sampleId);
       }
-      if (senderRole === "operator" && (msg.sender_role === "analyst" || msg.sender_role === "jefe_turno")) {
+      if (senderRole === "operator" && msg.sender_role === "analyst") {
         axios.put(`/api/chat/${sampleId}/read-operator`).catch(() => {});
         onRead?.(sampleId);
       }
@@ -141,7 +141,40 @@ export default function ChatPanel({ sampleId, sampleCode, senderName, senderRole
         onScroll={checkAtBottom}
         className="flex-1 overflow-y-auto px-4 py-3 space-y-3 min-h-0 relative"
       >
-        {messages.length === 0 && (
+        {/* Notas de pasos del analista — fijas arriba */}
+        {stepNotes.length > 0 && (
+          <div className="space-y-2 mb-3">
+            <p className="text-[10px] font-bold uppercase tracking-widest text-green-600 dark:text-green-500 px-1">Notas del analista</p>
+            {stepNotes.map((n, i) => {
+              const isPassed = n.status === "passed";
+              const isFailed = n.status === "failed";
+              const cardCls = isPassed
+                ? "bg-green-50 dark:bg-green-950/40 border-2 border-green-400 dark:border-green-600"
+                : isFailed
+                ? "bg-red-50 dark:bg-red-950/40 border-2 border-red-400 dark:border-red-600"
+                : "bg-gray-50 dark:bg-gray-800 border-2 border-gray-200 dark:border-gray-700";
+              const labelCls = isPassed
+                ? "text-green-700 dark:text-green-400"
+                : isFailed
+                ? "text-red-700 dark:text-red-400"
+                : "text-gray-500 dark:text-gray-400";
+              const textCls = isPassed
+                ? "text-green-900 dark:text-green-100"
+                : isFailed
+                ? "text-red-900 dark:text-red-100"
+                : "text-gray-800 dark:text-gray-200";
+              return (
+                <div key={i} className={`rounded-xl px-3 py-2 ${cardCls}`}>
+                  <p className={`text-[10px] font-black uppercase tracking-wider mb-0.5 ${labelCls}`}>{n.step_name}</p>
+                  <p className={`text-sm leading-snug font-medium ${textCls}`}>{n.notes}</p>
+                </div>
+              );
+            })}
+            {messages.length > 0 && <div className="border-t border-gray-100 dark:border-gray-800 mt-2" />}
+          </div>
+        )}
+
+        {messages.length === 0 && stepNotes.length === 0 && (
           <div className="flex flex-col items-center justify-center h-full text-center py-8">
             <MessageSquare size={28} className="text-gray-200 dark:text-gray-700 mb-2" />
             <p className="text-xs text-gray-400 dark:text-gray-600">Sin mensajes aún</p>

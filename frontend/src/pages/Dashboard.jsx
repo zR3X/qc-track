@@ -3,7 +3,7 @@ import { Link, useParams, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { useAuth } from "../context/AuthContext";
 import { useNavActions } from "../context/NavActionsContext";
-import { FlaskConical, Clock, Loader2, CheckCircle2, XCircle, RefreshCw, Ban, Bell, Globe, Target, Timer, RotateCcw, TrendingUp, MessageSquare, ShieldCheck, Pin, AlertCircle, X, LayoutGrid, List, Check, Loader, SkipForward, Columns3, ChevronDown } from "lucide-react";
+import { FlaskConical, Clock, Loader2, CheckCircle2, XCircle, RefreshCw, Ban, Bell, Globe, Target, Timer, RotateCcw, TrendingUp, MessageSquare, Pin, AlertCircle, X, LayoutGrid, List, Check, Loader, SkipForward, Columns3, ChevronDown } from "lucide-react";
 import { fmtTime, fmtDate } from "../utils/date";
 import MiniProgress from "../components/MiniProgress";
 import { useToast, ToastContainer } from "../components/Toast";
@@ -14,11 +14,11 @@ import SearchBar from "../components/SearchBar";
 
 const STEP_NAMES_TABLE = ["Entrega", "Análisis", "Resultado"];
 const STEP_DOT_CFG = {
-  passed:      { bg: "bg-green-500",                 icon: Check,       iconColor: "text-white",                        label: "Aprobado",   pulse: false },
-  failed:      { bg: "bg-red-500",                   icon: X,           iconColor: "text-white",                        label: "Fallido",    pulse: false },
-  in_progress: { bg: "bg-blue-500",                  icon: Loader,      iconColor: "text-white",                        label: "En proceso", pulse: true  },
-  skipped:     { bg: "bg-yellow-400",                icon: SkipForward, iconColor: "text-white",                        label: "Omitido",    pulse: false },
-  pending:     { bg: "bg-gray-200 dark:bg-gray-700", icon: Clock,       iconColor: "text-gray-400 dark:text-gray-500",  label: "Pendiente",  pulse: false },
+  passed:      { bg: "bg-green-50 dark:bg-green-950",    border: "border-2 border-green-400 dark:border-green-500",    icon: Check,       iconColor: "text-green-500 dark:text-green-400",    label: "Aprobado",   pulse: false },
+  failed:      { bg: "bg-red-50 dark:bg-red-950",        border: "border-2 border-red-400 dark:border-red-500",        icon: X,           iconColor: "text-red-500 dark:text-red-400",        label: "Fallido",    pulse: false },
+  in_progress: { bg: "bg-blue-50 dark:bg-blue-950",      border: "border-2 border-blue-400 dark:border-blue-500",      icon: Loader,      iconColor: "text-blue-500 dark:text-blue-400",      label: "En proceso", pulse: true  },
+  skipped:     { bg: "bg-yellow-50 dark:bg-yellow-950",  border: "border-2 border-yellow-400 dark:border-yellow-500",  icon: SkipForward, iconColor: "text-yellow-500 dark:text-yellow-400",  label: "Omitido",    pulse: false },
+  pending:     { bg: "bg-gray-100 dark:bg-gray-800",     border: "border-2 border-gray-300 dark:border-gray-600",      icon: Clock,       iconColor: "text-gray-400 dark:text-gray-500",      label: "Pendiente",  pulse: false },
 };
 
 function StepCell({ steps, stepName }) {
@@ -27,14 +27,15 @@ function StepCell({ steps, stepName }) {
   const cfg = STEP_DOT_CFG[status] || STEP_DOT_CFG.pending;
   const Icon = cfg.icon;
   const ts = s?.completed_at || s?.started_at || null;
+
   return (
     <div className="flex flex-col items-center gap-1">
-      <div className={`w-7 h-7 rounded-full flex items-center justify-center ${cfg.bg} ${cfg.pulse ? "animate-pulse" : ""}`}>
-        <Icon size={13} className={`${cfg.iconColor} ${cfg.pulse ? "animate-spin" : ""}`} />
+      <div className={`w-9 h-9 rounded-full flex items-center justify-center ${cfg.bg} ${cfg.border}`}>
+        <Icon size={15} className={`${cfg.iconColor} ${cfg.pulse ? "animate-spin" : ""}`} />
       </div>
       {ts
         ? <span className="text-[9px] text-gray-400 dark:text-gray-500 font-mono tabular-nums leading-none">{fmtTime(ts)}</span>
-        : <span className="text-[9px] text-gray-300 dark:text-gray-600 leading-none">{cfg.label}</span>
+        : <span className="text-[9px] text-gray-400 dark:text-gray-500 leading-none">{cfg.label}</span>
       }
     </div>
   );
@@ -44,6 +45,7 @@ const ALL_COLUMNS = [
   { key: "num",          label: "#" },
   { key: "orden",        label: "Orden" },
   { key: "material",     label: "Material" },
+  { key: "reactor",      label: "Reactor" },
   { key: "turno",        label: "Turno" },
   { key: "operador",     label: "Operador" },
   { key: "analista",     label: "Analista" },
@@ -53,7 +55,6 @@ const ALL_COLUMNS = [
   { key: "entrega",      label: "Entrega" },
   { key: "analisis",     label: "Análisis" },
   { key: "resultado",    label: "Resultado" },
-  { key: "confirmacion", label: "Confirmación JT" },
   { key: "fecha",        label: "Fecha" },
   { key: "hora",         label: "Hora" },
 ];
@@ -88,14 +89,7 @@ export default function Dashboard() {
   const [analystName, setAnalystName] = useState("");
   const [analystStats, setAnalystStats] = useState(null);
   const [unreadChat, setUnreadChat] = useState({});
-  const [pendingApproval, setPendingApproval] = useState([]);
-  const [loadingApproval, setLoadingApproval] = useState(false);
-  const [selectedApproval, setSelectedApproval] = useState(null);
   const notifRef = useRef(null);
-  /** IDs pendientes ya vistos para detectar nuevas finalizaciones del analista. */
-  const knownPendingApprovalIds = useRef(new Set());
-  /** IDs cuyo modal fue cerrado manualmente por el jefe sin confirmar. */
-  const dismissedPendingApprovalIds = useRef(new Set());
   const navigate = useNavigate();
   const { user } = useAuth();
   const { setNavActions, setNavCenter } = useNavActions();
@@ -105,7 +99,13 @@ export default function Dashboard() {
   const [visibleCols, setVisibleCols] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("qc_dash_cols") || "null");
-      return saved ? new Set(saved) : new Set(DEFAULT_VISIBLE);
+      if (saved) {
+        // Merge: keep saved prefs but add any new columns that didn't exist before
+        const merged = new Set(saved);
+        ALL_COLUMNS.forEach(c => { if (!saved.includes(c.key)) merged.add(c.key); });
+        return merged;
+      }
+      return new Set(DEFAULT_VISIBLE);
     } catch { return new Set(DEFAULT_VISIBLE); }
   });
   const [showColMenu, setShowColMenu] = useState(false);
@@ -210,46 +210,6 @@ export default function Dashboard() {
   /** El analista cerró con al menos un paso en fallido (no conformidad). */
   const sampleShowsAnalystRejection = (s) => (s?.steps || []).some(st => st.status === "failed");
 
-  // ── Jefe de turno: confirma en sistema el resultado que dejó el analista ──
-  const handleConfirmarResultadoTurno = async (sampleId) => {
-    setLoadingApproval(true);
-    try {
-      await axios.post(`/api/samples/${sampleId}/confirmar-resultado-turno`);
-      setPendingApproval(prev => prev.filter(s => getSampleId(s) !== String(sampleId)));
-      dismissedPendingApprovalIds.current.delete(String(sampleId));
-      knownPendingApprovalIds.current.delete(String(sampleId));
-      setSelectedApproval(null);
-      setFilter("all");
-      addToastRef.current("success", "Resultado confirmado", "Quedó registrada la decisión del turno");
-      fetchSamplesRef.current();
-    } catch (e) {
-      const msg = e.response?.data?.error || "No se pudo confirmar";
-      addToastRef.current("error", "Error al confirmar", msg);
-    } finally {
-      setLoadingApproval(false);
-    }
-  };
-
-  // ── Jefe de turno: el analista cerró en conformidad, pero el turno marca no conforme ──
-  const handleVetoRechazarMuestra = async (sampleId) => {
-    setLoadingApproval(true);
-    try {
-      await axios.post(`/api/samples/${sampleId}/reject`);
-      setPendingApproval(prev => prev.filter(s => getSampleId(s) !== String(sampleId)));
-      dismissedPendingApprovalIds.current.delete(String(sampleId));
-      knownPendingApprovalIds.current.delete(String(sampleId));
-      setSelectedApproval(null);
-      setFilter("all");
-      addToastRef.current("warning", "Muestra no conforme", "Se registró el rechazo del turno frente al cierre favorable del analista");
-      fetchSamplesRef.current();
-    } catch (e) {
-      const msg = e.response?.data?.error || "No se pudo registrar el rechazo";
-      addToastRef.current("error", "Error", msg);
-    } finally {
-      setLoadingApproval(false);
-    }
-  };
-
   // ── Cargar notificaciones no leídas desde la BD ───────────────────────────
   const loadNotifications = useCallback(async () => {
     if (user?.role !== "analyst") return;
@@ -267,18 +227,8 @@ export default function Dashboard() {
     } catch { /* silent */ }
   }, [user]);
 
-  // ── Cargar muestras pendientes de aprobación ─────────────────────────────
-  const loadPendingApproval = useCallback(async () => {
-    if (user?.role !== "jefe_turno") return;
-    try {
-      const res = await axios.get("/api/samples/pending-approval");
-      setPendingApproval(res.data);
-    } catch { /* silent */ }
-  }, [user]);
-
   // Cargar al montar y cada vez que cambie el usuario
   useEffect(() => { loadNotifications(); }, [loadNotifications]);
-  useEffect(() => { loadPendingApproval(); }, [loadPendingApproval]);
 
   // Polling cada 5s: detectar nuevas notificaciones en la BD
   useEffect(() => {
@@ -304,61 +254,7 @@ export default function Dashboard() {
     return () => clearInterval(interval);
   }, [user]);
 
-  // Polling muestras pendientes de aprobación (cada 5s) para jefe de turno
-  useEffect(() => {
-    if (user?.role !== "jefe_turno") return;
-    const interval = setInterval(loadPendingApproval, 5000);
-    return () => clearInterval(interval);
-  }, [user, loadPendingApproval]);
 
-  const handleCloseApprovalModal = useCallback(() => {
-    setSelectedApproval(prev => {
-      if (prev?.id != null) dismissedPendingApprovalIds.current.add(String(prev.id));
-      return null;
-    });
-  }, []);
-
-  // Jefe de turno: abrir modal al entrar y ante nuevas muestras terminadas por analista
-  useEffect(() => {
-    if (user?.role !== "jefe_turno") return;
-
-    const currentIds = new Set(pendingApproval.map(getSampleId));
-
-    // Limpia rastreadores de IDs que ya no existen en la cola pendiente.
-    knownPendingApprovalIds.current = new Set(
-      [...knownPendingApprovalIds.current].filter(id => currentIds.has(id))
-    );
-    dismissedPendingApprovalIds.current = new Set(
-      [...dismissedPendingApprovalIds.current].filter(id => currentIds.has(id))
-    );
-
-    // Si el modal abierto ya no existe en pendientes, cerrarlo.
-    if (selectedApproval && !currentIds.has(getSampleId(selectedApproval))) {
-      setSelectedApproval(null);
-      return;
-    }
-
-    if (pendingApproval.length === 0) return;
-
-    // Siempre garantiza pop-up al entrar al dashboard (si no hay uno abierto).
-    if (!selectedApproval) {
-      const firstUndismissed = pendingApproval.find(s => !dismissedPendingApprovalIds.current.has(getSampleId(s)));
-      if (firstUndismissed) {
-        setSelectedApproval(firstUndismissed);
-      }
-    }
-
-    if (selectedApproval) return;
-
-    const newPending = pendingApproval.filter(s => !knownPendingApprovalIds.current.has(getSampleId(s)));
-    if (newPending.length > 0) {
-      newPending.forEach(s => knownPendingApprovalIds.current.add(getSampleId(s)));
-      const newest = newPending[newPending.length - 1];
-      dismissedPendingApprovalIds.current.delete(getSampleId(newest));
-      setSelectedApproval(newest);
-      return;
-    }
-  }, [user?.role, pendingApproval, selectedApproval, getSampleId]);
 
   // Polling mensajes no leídos de chat (cada 10s)
   useEffect(() => {
@@ -414,7 +310,7 @@ export default function Dashboard() {
           title="Ver estado público">
           <Globe size={16} />
         </Link>
-        <button onClick={fetchSamples} className="p-2 text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-all">
+        <button onClick={fetchSamples} title="Actualizar muestras" className="p-2 text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-all">
           <RefreshCw size={16} className={loading ? "animate-spin" : ""} />
         </button>
         {user?.role === "analyst" && (
@@ -484,12 +380,11 @@ export default function Dashboard() {
   }, [loading, notifications, showNotifs, user, fetchSamples, setNavActions]);
 
   const counts = useMemo(() => {
-    const active = samples.filter(s => !(s.approval_result && !s.approval_pending));
+    const active = samples.filter(s => s.status !== "completed");
     return {
       all:         active.length,
       pending:     active.filter(s => s.status === "pending").length,
       in_progress: active.filter(s => s.status === "in_progress").length,
-      completed:   active.filter(s => s.status === "completed").length,
       rejected:    active.filter(s => s.status === "rejected").length,
       cancelled:   active.filter(s => s.status === "cancelled").length,
     };
@@ -498,11 +393,11 @@ export default function Dashboard() {
   const displaySamples = useMemo(() => {
     if (activeTab === "recientes") {
       return [...samples]
-        .filter(s => s.approval_result && !s.approval_pending)
+        .filter(s => s.status === "completed")
         .sort((a, b) => new Date(b.updated_at || b.created_at) - new Date(a.updated_at || a.created_at));
     }
     const base = (filter === "all" ? samples : samples.filter(s => s.status === filter))
-      .filter(s => !(s.approval_result && !s.approval_pending));
+      .filter(s => s.status !== "completed");
     return [...base].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
   }, [samples, filter, activeTab]);
 
@@ -533,38 +428,6 @@ export default function Dashboard() {
     <div className="p-4 lg:p-5">
       <ToastContainer toasts={toasts} onRemove={removeToast} />
 
-      {user?.role === "jefe_turno" && pendingApproval.length > 0 && (
-        <div className="mb-4 rounded-2xl border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 overflow-hidden">
-          <div className="px-4 py-3 border-b border-amber-200 dark:border-amber-900/40 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-            <div className="flex items-start gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-full bg-amber-200 dark:bg-amber-900/50 flex items-center justify-center flex-shrink-0">
-                <ShieldCheck size={18} className="text-amber-900 dark:text-amber-100" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-sm font-bold text-amber-950 dark:text-amber-100">Confirmación del turno requerida</p>
-                <p className="text-xs text-amber-900/90 dark:text-amber-200/90 mt-0.5">
-                  Hay {pendingApproval.length} muestra{pendingApproval.length === 1 ? "" : "s"} pendiente{pendingApproval.length === 1 ? "" : "s"} de su confirmación (conformidad o no conformidad). Use el listado o espere la ventana emergente.
-                </p>
-              </div>
-            </div>
-          </div>
-          <div className="divide-y divide-amber-200/80 dark:divide-amber-900/40 max-h-72 overflow-y-auto bg-white/60 dark:bg-gray-900/40">
-            {pendingApproval.map(s => (
-              <div key={s.id} className="flex items-center gap-3 px-4 py-3 hover:bg-amber-100/50 dark:hover:bg-amber-950/30 transition-colors">
-                <div className="flex-1 min-w-0">
-                  <p className="font-semibold text-sm text-amber-950 dark:text-amber-50">{s.codigo_orden || s.code}</p>
-                  <p className="text-xs text-amber-800 dark:text-amber-200/90 truncate">{s.nombre_material || s.product_name}</p>
-                  {s.assigned_name && <p className="text-xs text-amber-700 dark:text-amber-300/80">Analista: {s.assigned_name}</p>}
-                </div>
-                <button type="button" onClick={() => setSelectedApproval(s)}
-                  className="text-xs px-3 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-lg font-semibold transition-all">
-                  Revisar
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
 
       <div className="mb-4 flex items-center justify-between gap-3">
         <div>
@@ -650,7 +513,7 @@ export default function Dashboard() {
       <div className="flex items-center gap-1 mb-4 border-b border-gray-200 dark:border-gray-800">
         {[
           { key: "active",    label: "Activas" },
-          { key: "recientes", label: "Recientes", count: samples.filter(s => s.approval_result && !s.approval_pending).length },
+          { key: "recientes", label: "Completadas", count: samples.filter(s => s.status === "completed").length },
         ].map(({ key, label, count }) => (
           <button
             key={key}
@@ -673,7 +536,7 @@ export default function Dashboard() {
       </div>
 
       <div className={`flex flex-wrap gap-2 mb-5 ${activeTab === "recientes" ? "hidden" : ""}`}>
-        {STATS_CONFIG.map(({ key, label, icon: Icon, color, bg }) => (
+        {STATS_CONFIG.filter(({ key }) => key !== "completed").map(({ key, label, icon: Icon, color, bg }) => (
           <button
             key={key}
             type="button"
@@ -740,7 +603,7 @@ export default function Dashboard() {
                 Por turno:
                 {analystStats.by_turno.map(t => (
                   <span key={t.turno} className="bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 px-2 py-0.5 rounded-full text-xs font-semibold">
-                    {t.turno}: {t.count}
+                    {t.turno?.toUpperCase()}: {t.count}
                   </span>
                 ))}
               </span>
@@ -833,6 +696,7 @@ export default function Dashboard() {
                   {visibleCols.has("num")      && <th className="px-4 py-3 text-[11px] font-semibold text-indigo-400 dark:text-indigo-500 uppercase tracking-wider whitespace-nowrap">Ticket</th>}
                   {visibleCols.has("orden")    && <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Orden</th>}
                   {visibleCols.has("material") && <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Material</th>}
+                  {visibleCols.has("reactor")  && <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Reactor</th>}
                   {visibleCols.has("turno")    && <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider text-center whitespace-nowrap">Turno</th>}
                   {visibleCols.has("operador") && <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Operador</th>}
                   {visibleCols.has("analista") && <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Analista</th>}
@@ -842,7 +706,6 @@ export default function Dashboard() {
                   {visibleCols.has("entrega")  && <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider text-center whitespace-nowrap">Entrega</th>}
                   {visibleCols.has("analisis") && <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider text-center whitespace-nowrap">Análisis</th>}
                   {visibleCols.has("resultado")    && <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider text-center whitespace-nowrap">Resultado</th>}
-                  {visibleCols.has("confirmacion") && <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider text-center whitespace-nowrap">Confirmación JT</th>}
                   {visibleCols.has("fecha")        && <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Fecha</th>}
                   {visibleCols.has("hora")     && <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Hora</th>}
                   <th className="px-4 py-3" />
@@ -891,11 +754,6 @@ export default function Dashboard() {
                             {groupedRecientes && isFirst && hasMultiple && !isExpanded && (
                               <span className="text-[10px] font-bold text-indigo-400 dark:text-indigo-500 bg-indigo-50 dark:bg-indigo-900/30 border border-indigo-200 dark:border-indigo-700 rounded px-1">×{phases.length}</span>
                             )}
-                            {s.approval_pending && (
-                              <span title="Pendiente de confirmación" className="w-4 h-4 rounded-full bg-amber-400 flex items-center justify-center flex-shrink-0">
-                                <ShieldCheck size={9} className="text-white" />
-                              </span>
-                            )}
                             {isPinned && <Pin size={10} className="text-indigo-400 fill-indigo-400 flex-shrink-0" />}
                           </div>
                         </td>
@@ -910,11 +768,20 @@ export default function Dashboard() {
                           )}
                         </td>
                       )}
+                      {visibleCols.has("reactor") && (
+                        <td className="px-4 py-3 whitespace-nowrap">
+                          {(s.nombre_reactor || s.codigo_reactor) ? (
+                            <span className="text-sm font-mono font-semibold text-gray-600 dark:text-gray-300">
+                              {s.nombre_reactor?.match(/\(([^)]+)\)/)?.[1] || s.codigo_reactor}
+                            </span>
+                          ) : <span className="text-gray-300 dark:text-gray-700">—</span>}
+                        </td>
+                      )}
                       {visibleCols.has("turno") && (
                         <td className="px-4 py-3 whitespace-nowrap text-center">
                           {s.grupo_turno ? (
-                            <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 font-black text-sm">
-                              {s.grupo_turno}
+                            <span className="inline-flex items-center justify-center px-2.5 py-1 rounded-lg bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 font-black text-sm min-w-[2rem]">
+                              {s.grupo_turno.toUpperCase()}
                             </span>
                           ) : <span className="text-gray-300 dark:text-gray-700">—</span>}
                         </td>
@@ -922,8 +789,8 @@ export default function Dashboard() {
                       {visibleCols.has("operador") && (
                         <td className="px-4 py-3 whitespace-nowrap">
                           {(s.nombre_empleado || s.apellido_empleado) ? (
-                            <span className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate block max-w-[120px]">
-                              {[s.nombre_empleado?.split(" ")[0], s.apellido_empleado?.split(" ")[0]].filter(Boolean).join(" ")}
+                            <span className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate block max-w-[140px]">
+                              {[s.nombre_empleado?.split(" ")[0], s.apellido_empleado?.split(" ")[0]].filter(Boolean).join(" ").toLowerCase().replace(/\b\w/g, c => c.toUpperCase())}
                             </span>
                           ) : <span className="text-gray-300 dark:text-gray-700">—</span>}
                         </td>
@@ -931,7 +798,7 @@ export default function Dashboard() {
                       {visibleCols.has("analista") && (
                         <td className="px-4 py-3 whitespace-nowrap">
                           {s.assigned_name
-                            ? <span className="text-sm text-gray-500 dark:text-gray-400 truncate block max-w-[100px]">{s.assigned_name?.split(" ")[0]}</span>
+                            ? <span className="text-sm text-gray-500 dark:text-gray-400 truncate block max-w-[140px]">{s.assigned_name}</span>
                             : <span className="text-gray-300 dark:text-gray-700">—</span>}
                         </td>
                       )}
@@ -977,38 +844,6 @@ export default function Dashboard() {
                       {visibleCols.has("resultado") && (
                         <td className="px-4 py-3 whitespace-nowrap text-center">
                           <StepCell steps={s.steps} stepName="Resultado" />
-                        </td>
-                      )}
-                      {visibleCols.has("confirmacion") && (
-                        <td className="px-4 py-3 whitespace-nowrap text-center">
-                          {s.approval_pending ? (
-                            <div className="flex flex-col items-center gap-1">
-                              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-semibold bg-amber-50 dark:bg-amber-950 border-amber-400 dark:border-amber-500 text-amber-700 dark:text-amber-300">
-                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse" />
-                                Pendiente
-                              </span>
-                              {user?.role === "jefe_turno" && (
-                                <button
-                                  type="button"
-                                  onClick={(e) => { e.stopPropagation(); setSelectedApproval(s); }}
-                                  className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 hover:underline"
-                                >
-                                  Revisar →
-                                </button>
-                              )}
-                            </div>
-                          ) : s.approval_result ? (
-                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-semibold ${
-                              s.approval_result.toLowerCase().includes("no")
-                                ? "bg-red-50 dark:bg-red-950 border-red-400 dark:border-red-500 text-red-600 dark:text-red-300"
-                                : "bg-green-50 dark:bg-green-950 border-green-400 dark:border-green-500 text-green-600 dark:text-green-300"
-                            }`}>
-                              <span className={`w-1.5 h-1.5 rounded-full ${s.approval_result.toLowerCase().includes("no") ? "bg-red-500" : "bg-green-500"}`} />
-                              {s.approval_result.toLowerCase().includes("no") ? "No conforme" : "Conforme"}
-                            </span>
-                          ) : (
-                            <span className="text-gray-300 dark:text-gray-700">—</span>
-                          )}
                         </td>
                       )}
                       {visibleCols.has("fecha") && (
@@ -1067,94 +902,6 @@ export default function Dashboard() {
         </div>
       )}
 
-      {/* Ventana de confirmación de resultado (jefe de turno) — misma lógica que en detalle de muestra */}
-      {selectedApproval && (
-        <div className="fixed inset-0 bg-black/40 dark:bg-black/70 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-900 border border-indigo-200 dark:border-indigo-800/50 rounded-2xl w-full max-w-md p-6 animate-slide-up shadow-2xl">
-            <div className="flex items-center gap-3 mb-5">
-              <div className="w-10 h-10 bg-indigo-100 dark:bg-indigo-950 rounded-full flex items-center justify-center">
-                <ShieldCheck size={18} className="text-indigo-500 dark:text-indigo-400" />
-              </div>
-              <div className="flex-1">
-                <h3 className="font-bold text-gray-900 dark:text-white text-base">Confirmar resultado del analista</h3>
-                <p className="text-sm text-gray-500 dark:text-gray-400 font-medium">{selectedApproval.codigo_orden || selectedApproval.code}</p>
-              </div>
-              <button type="button" onClick={handleCloseApprovalModal} className="text-gray-400 hover:text-gray-600 dark:hover:text-white transition-colors">
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className={`rounded-xl border px-4 py-3 mb-4 text-sm leading-relaxed ${
-              sampleShowsAnalystRejection(selectedApproval)
-                ? "bg-red-50 dark:bg-red-950/25 border-red-200 dark:border-red-900/50 text-red-900 dark:text-red-100"
-                : "bg-emerald-50 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-900/50 text-emerald-900 dark:text-emerald-100"
-            }`}>
-              {sampleShowsAnalystRejection(selectedApproval) ? (
-                <>El analista registró <strong>no conformidad</strong> en el cierre. Confirme para cerrar la muestra como <strong>rechazada</strong>.</>
-              ) : (
-                <>El analista registró <strong>conformidad</strong> en los pasos. Confirme para cerrar como <strong>completada</strong>, o indique no conforme si no está de acuerdo.</>
-              )}
-            </div>
-
-            <div className="space-y-3 text-sm mb-5">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
-                  <p className="text-xs text-gray-400 dark:text-gray-500 mb-0.5">Producto</p>
-                  <p className="font-semibold text-gray-900 dark:text-white leading-snug">{selectedApproval.nombre_material || selectedApproval.product_name}</p>
-                </div>
-                <div className="bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
-                  <p className="text-xs text-gray-400 dark:text-gray-500 mb-0.5">Lote</p>
-                  <p className="font-semibold text-gray-900 dark:text-white">{selectedApproval.batch || "—"}</p>
-                </div>
-              </div>
-              {selectedApproval.assigned_name && (
-                <div className="bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
-                  <p className="text-xs text-gray-400 dark:text-gray-500 mb-0.5">Analista</p>
-                  <p className="font-semibold text-gray-900 dark:text-white">{selectedApproval.assigned_name}</p>
-                </div>
-              )}
-              {selectedApproval.grupo_turno && (
-                <div className="grid grid-cols-2 gap-3">
-                  <div className="bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
-                    <p className="text-xs text-gray-400 dark:text-gray-500 mb-0.5">Turno</p>
-                    <p className="font-semibold text-indigo-600 dark:text-indigo-400">{selectedApproval.grupo_turno}</p>
-                  </div>
-                  {selectedApproval.nombre_reactor && (
-                    <div className="bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2">
-                      <p className="text-xs text-gray-400 dark:text-gray-500 mb-0.5">Reactor</p>
-                      <p className="font-semibold text-gray-900 dark:text-white">{selectedApproval.nombre_reactor}</p>
-                    </div>
-                  )}
-                </div>
-              )}
-              {selectedApproval.comentarios && (
-                <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 rounded-lg px-3 py-2">
-                  <p className="text-xs text-amber-600 dark:text-amber-400 mb-0.5">Comentarios</p>
-                  <p className="text-sm text-gray-700 dark:text-gray-300 italic">{selectedApproval.comentarios}</p>
-                </div>
-              )}
-              <div className="bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-100 dark:border-indigo-800/30 rounded-lg px-3 py-2">
-                <p className="text-xs text-indigo-500 dark:text-indigo-400 mb-1">Pasos completados</p>
-                <MiniProgress steps={selectedApproval.steps} />
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <button type="button" onClick={() => handleConfirmarResultadoTurno(selectedApproval.id)} disabled={loadingApproval}
-                className={`w-full py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2 ${
-                  sampleShowsAnalystRejection(selectedApproval)
-                    ? "bg-red-600 hover:bg-red-500 text-white disabled:opacity-50"
-                    : "bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50"
-                }`}>
-                {loadingApproval ? <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <CheckCircle2 size={15} />}
-                {sampleShowsAnalystRejection(selectedApproval)
-                  ? "Confirmar no conformidad y cerrar"
-                  : "Confirmar conformidad y cerrar muestra"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
 
       {chatSample && (
         <>

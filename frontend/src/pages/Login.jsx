@@ -30,11 +30,6 @@ export default function Login() {
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-gray-950 flex items-center justify-center p-4">
-      {/* Background decoration */}
-      <div className="absolute inset-0 overflow-hidden pointer-events-none">
-        <div className="absolute -top-40 -right-40 w-80 h-80 bg-indigo-100/50 dark:bg-indigo-900/20 rounded-full blur-3xl" />
-        <div className="absolute -bottom-40 -left-40 w-80 h-80 bg-violet-100/50 dark:bg-purple-900/20 rounded-full blur-3xl" />
-      </div>
 
       {/* Theme toggle - top right */}
       <button onClick={toggle}
@@ -52,9 +47,7 @@ export default function Login() {
         <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-8 shadow-2xl shadow-gray-200/80 dark:shadow-none">
           {/* Header */}
           <div className="flex items-center gap-3 mb-8">
-            <div className="w-10 h-10 bg-indigo-600 rounded-xl flex items-center justify-center">
-              <FlaskConical size={20} className="text-white" />
-            </div>
+            <img src="/LogoKao.png" alt="KAO" className="h-9 w-auto flex-shrink-0" />
             <div>
               <h1 className="text-xl font-bold text-gray-900 dark:text-white">QC Track</h1>
               <p className="text-sm text-gray-500 dark:text-gray-400">Sistema de Control de Calidad</p>

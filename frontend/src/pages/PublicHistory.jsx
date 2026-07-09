@@ -1,141 +1,96 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
-import { Link } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import axios from "axios";
-import { FlaskConical, ArrowLeft, History, LogIn, ChevronDown, Package, Sun, Moon, RotateCcw, X } from "lucide-react";
+import {
+  FlaskConical, ChevronLeft, History, RotateCcw, X,
+  Clock, Loader2, CheckCircle2, XCircle, Ban, ChevronDown, Package,
+} from "lucide-react";
 import SampleStatusBadge from "../components/SampleStatusBadge";
-import SearchBar from "../components/SearchBar";
 import { fmtDate, fmtTime } from "../utils/date";
 import { useTheme } from "../context/ThemeContext";
 
-const AUTO_HIDE_AFTER_HOURS = 24;
+const STATUS_CONFIG = {
+  pending:     { label: "Pendiente",  bg: "bg-gray-100",   text: "text-gray-600",   border: "border-gray-300",  icon: Clock,        iconColor: "text-gray-400" },
+  in_progress: { label: "En proceso", bg: "bg-blue-100",   text: "text-blue-700",   border: "border-blue-300",  icon: Loader2,      iconColor: "text-blue-500" },
+  completed:   { label: "Listo ✓",   bg: "bg-green-100",  text: "text-green-700",  border: "border-green-400", icon: CheckCircle2, iconColor: "text-green-500" },
+  rejected:    { label: "Rechazada",  bg: "bg-red-100",    text: "text-red-700",    border: "border-red-400",   icon: XCircle,      iconColor: "text-red-500" },
+  cancelled:   { label: "Cancelada",  bg: "bg-zinc-100",   text: "text-zinc-500",   border: "border-zinc-300",  icon: Ban,          iconColor: "text-zinc-400" },
+};
 
 function sortByDateDesc(items) {
   return [...items].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
 }
 
-function isOlderThan24h(dateValue) {
-  if (!dateValue) return false;
-  const t = new Date(dateValue).getTime();
-  if (Number.isNaN(t)) return false;
-  return Date.now() - t >= AUTO_HIDE_AFTER_HOURS * 60 * 60 * 1000;
-}
-
-function getClosureInfo(sample) {
-  if (sample?.approved_at) {
-    return {
-      label: "Confirmada",
-      classes: "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800",
-    };
-  }
-  const stalePending = sample?.approval_pending && isOlderThan24h(sample.updated_at || sample.created_at);
-  if (stalePending) {
-    return {
-      label: "Expirada",
-      classes: "bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800",
-    };
-  }
-  return {
-    label: "Abierta",
-    classes: "bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 border-gray-200 dark:border-gray-700",
-  };
-}
-
+/* ── Modal de detalle ── */
 function DetailModal({ sample, onClose }) {
-  const closure = getClosureInfo(sample);
+  const s = STATUS_CONFIG[sample.status] || STATUS_CONFIG.pending;
+  const Icon = s.icon;
+  const empleado = [sample.nombre_empleado?.split(" ")[0], sample.apellido_empleado?.split(" ")[0]].filter(Boolean).join(" ") || "—";
+
   return (
-    <div
-      className="fixed inset-0 bg-black/40 dark:bg-black/70 z-50 flex items-center justify-center p-4"
-      onClick={onClose}
-    >
-      <div
-        className="w-full max-w-lg bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl shadow-2xl overflow-hidden"
-        onClick={e => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-800 flex items-start justify-between gap-3">
-          <div className="flex items-start gap-3 min-w-0">
-            <div className="flex-shrink-0 w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-800 flex items-center justify-center">
-              <FlaskConical size={15} className="text-indigo-500 dark:text-indigo-400" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 mb-0.5">
-                <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 text-sm">
-                  {sample.codigo_orden || sample.code}
-                </span>
-                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-700">
-                  Fase {sample.fase || 1}
-                </span>
-              </div>
-              <p className="text-sm font-semibold text-gray-900 dark:text-white truncate">
-                {sample.nombre_material || sample.product_name}
-              </p>
-            </div>
+    <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4" onClick={onClose}>
+      <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
+
+        {/* Barra de color */}
+        <div className={`h-2 w-full ${
+          sample.status === "completed" ? "bg-green-500" :
+          sample.status === "rejected"  ? "bg-red-500"   :
+          sample.status === "in_progress" ? "bg-blue-500" : "bg-gray-300"
+        }`} />
+
+        {/* Encabezado */}
+        <div className="flex items-start justify-between px-6 pt-5 pb-4">
+          <div>
+            <p className="text-sm text-gray-400 font-semibold mb-1">
+              Ticket <span className="font-mono font-black text-indigo-600">#{sample.id}</span>
+            </p>
+            <p className="font-black text-gray-900 text-xl leading-tight">
+              {sample.codigo_orden || sample.code}
+            </p>
+            {(sample.nombre_material || sample.product_name) && (
+              <p className="text-gray-500 text-base mt-0.5">{sample.nombre_material || sample.product_name}</p>
+            )}
           </div>
-          <button
-            onClick={onClose}
-            className="flex-shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors"
-          >
-            <X size={15} />
+          <button onClick={onClose}
+            className="w-11 h-11 flex items-center justify-center rounded-xl text-gray-400 hover:text-gray-700 hover:bg-gray-100 transition-colors flex-shrink-0">
+            <X size={22} />
           </button>
         </div>
 
-        {/* Badges */}
-        <div className="px-5 pt-4 flex items-center gap-2 flex-wrap">
-          <SampleStatusBadge status={sample.status} />
-          <span className={`inline-flex items-center px-2 py-1 rounded-lg border text-[11px] font-semibold ${closure.classes}`}>
-            {closure.label}
+        {/* Estado */}
+        <div className="px-6 pb-4">
+          <span className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl border-2 font-black text-base ${s.bg} ${s.text} ${s.border}`}>
+            <Icon size={18} className={s.iconColor} />
+            {s.label}
           </span>
         </div>
 
-        {/* Grid */}
-        <div className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-2">
-          <div className="bg-gray-50 dark:bg-gray-800/60 rounded-xl px-3.5 py-2.5">
-            <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wide mb-0.5">Fecha registro</p>
-            <p className="text-sm font-semibold text-gray-800 dark:text-gray-100">
-              {fmtDate(sample.created_at)} · {fmtTime(sample.created_at)}
-            </p>
-          </div>
-          <div className="bg-gray-50 dark:bg-gray-800/60 rounded-xl px-3.5 py-2.5">
-            <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wide mb-0.5">Última actualización</p>
-            <p className="text-sm font-semibold text-gray-800 dark:text-gray-100">
-              {fmtDate(sample.updated_at || sample.created_at)} · {fmtTime(sample.updated_at || sample.created_at)}
-            </p>
-          </div>
-          <div className="bg-gray-50 dark:bg-gray-800/60 rounded-xl px-3.5 py-2.5">
-            <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wide mb-0.5">Turno</p>
-            <p className="text-sm font-semibold text-gray-800 dark:text-gray-100">{sample.grupo_turno || "—"}</p>
-          </div>
-          <div className="bg-gray-50 dark:bg-gray-800/60 rounded-xl px-3.5 py-2.5">
-            <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wide mb-0.5">N° empleado</p>
-            <p className="text-sm font-semibold text-gray-800 dark:text-gray-100">
-              {sample.numero_empleado ? `#${sample.numero_empleado}` : "—"}
-            </p>
-          </div>
-          <div className="bg-gray-50 dark:bg-gray-800/60 rounded-xl px-3.5 py-2.5">
-            <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wide mb-0.5">Operador</p>
-            <p className="text-sm font-semibold text-gray-800 dark:text-gray-100">
-              {[sample.nombre_empleado?.split(" ")[0], sample.apellido_empleado?.split(" ")[0]].filter(Boolean).join(" ") || "—"}
-            </p>
-          </div>
-          <div className="bg-gray-50 dark:bg-gray-800/60 rounded-xl px-3.5 py-2.5">
-            <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wide mb-0.5">Planta</p>
-            <p className="text-sm font-semibold text-gray-800 dark:text-gray-100">{sample.planta || "—"}</p>
-          </div>
-          {(sample.nombre_reactor || sample.codigo_reactor) && (
-            <div className="bg-gray-50 dark:bg-gray-800/60 rounded-xl px-3.5 py-2.5 sm:col-span-2">
-              <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wide mb-0.5">Reactor</p>
-              <p className="text-sm font-semibold text-gray-800 dark:text-gray-100">
-                {sample.nombre_reactor || sample.codigo_reactor}
-              </p>
+        {/* Datos */}
+        <div className="px-6 pb-6 grid grid-cols-2 gap-3">
+          {[
+            { label: "Planta",      value: sample.planta },
+            { label: "Turno",       value: sample.grupo_turno },
+            { label: "Empleado",    value: empleado },
+            { label: "N° empleado", value: sample.numero_empleado ? `#${sample.numero_empleado}` : null },
+            { label: "Reactor",     value: sample.nombre_reactor || sample.codigo_reactor },
+            { label: "Fase",        value: sample.fase ? `Fase ${sample.fase}` : null },
+          ].filter(r => r.value).map(({ label, value }) => (
+            <div key={label} className="bg-gray-50 rounded-2xl px-4 py-3">
+              <p className="text-xs text-gray-400 font-semibold mb-0.5">{label}</p>
+              <p className="text-base font-bold text-gray-800">{value}</p>
             </div>
-          )}
+          ))}
+          <div className="col-span-2 bg-gray-50 rounded-2xl px-4 py-3">
+            <p className="text-xs text-gray-400 font-semibold mb-0.5">Registrado</p>
+            <p className="text-base font-bold text-gray-800">{fmtDate(sample.created_at)} · {fmtTime(sample.created_at)}</p>
+          </div>
         </div>
 
         {sample.comentarios && (
-          <div className="px-5 pb-5">
-            <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded-xl px-4 py-3">
-              <p className="text-[10px] font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wide mb-1">Comentarios del operador</p>
-              <p className="text-sm text-gray-700 dark:text-gray-300">{sample.comentarios}</p>
+          <div className="px-6 pb-6">
+            <div className="bg-amber-50 border-2 border-amber-200 rounded-2xl px-4 py-3">
+              <p className="text-xs font-bold text-amber-700 mb-1">Comentarios</p>
+              <p className="text-base text-gray-700">{sample.comentarios}</p>
             </div>
           </div>
         )}
@@ -144,22 +99,169 @@ function DetailModal({ sample, onClose }) {
   );
 }
 
+/* ── Fila de tabla ── */
+function OrderRow({ group, onSelect, onRestore, dismissedIds, confirmedDates }) {
+  const { latest, phases } = group;
+  const [expanded, setExpanded] = useState(false);
+  const hasMultiple = phases.length > 1;
+  const s = STATUS_CONFIG[latest.status] || STATUS_CONFIG.pending;
+  const Icon = s.icon;
+  const isDismissed = dismissedIds.has(Number(latest.id));
+
+  return (
+    <>
+      <tr
+        className="border-b border-gray-100 dark:border-gray-800 hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 cursor-pointer transition-colors"
+        onClick={() => onSelect(latest)}
+      >
+        {/* Ticket */}
+        <td className="px-4 py-4 whitespace-nowrap">
+          <p className="font-mono font-black text-xl text-indigo-600 dark:text-indigo-400 leading-none">#{latest.id}</p>
+        </td>
+
+        {/* N° Orden */}
+        <td className="px-4 py-4 whitespace-nowrap">
+          {(latest.codigo_orden || latest.code) ? (
+            <span className="inline-block font-mono font-black text-2xl tracking-tight text-gray-900 dark:text-white bg-amber-100 dark:bg-amber-900/40 border-2 border-amber-300 dark:border-amber-700 px-3 py-1 rounded-xl leading-none">
+              {latest.codigo_orden || latest.code}
+            </span>
+          ) : (
+            <span className="text-gray-300 dark:text-gray-700">—</span>
+          )}
+        </td>
+
+        {/* Estado */}
+        <td className="px-4 py-4 whitespace-nowrap">
+          <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border-2 font-black text-sm ${s.bg} ${s.text} ${s.border}`}>
+            <Icon size={15} className={s.iconColor} />
+            {s.label}
+          </span>
+        </td>
+
+        {/* Material */}
+        <td className="px-4 py-4 min-w-[180px]">
+          <p className="font-bold text-gray-900 dark:text-gray-100 text-base leading-tight">
+            {latest.nombre_material || latest.product_name || "—"}
+          </p>
+        </td>
+
+        {/* Reactor */}
+        <td className="px-4 py-4 whitespace-nowrap">
+          {(latest.nombre_reactor || latest.codigo_reactor) ? (
+            <span className="text-sm font-mono font-semibold text-gray-700 dark:text-gray-300">
+              {latest.nombre_reactor?.match(/\(([^)]+)\)/)?.[1] || latest.codigo_reactor}
+            </span>
+          ) : (
+            <span className="text-gray-300 dark:text-gray-700">—</span>
+          )}
+        </td>
+
+        {/* Turno */}
+        <td className="px-4 py-4 whitespace-nowrap">
+          {latest.grupo_turno
+            ? <span className="bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 font-black text-sm px-3 py-1.5 rounded-xl">{latest.grupo_turno.toUpperCase()}</span>
+            : <span className="text-gray-300 dark:text-gray-700">—</span>}
+        </td>
+
+        {/* Fecha */}
+        <td className="px-4 py-4 whitespace-nowrap text-sm text-gray-500 dark:text-gray-400">
+          <p>{fmtDate(latest.created_at)}</p>
+          <p className="text-gray-400 dark:text-gray-500">{fmtTime(latest.created_at)}</p>
+        </td>
+
+        {/* Confirmado */}
+        <td className="px-4 py-4 whitespace-nowrap">
+          {confirmedDates[Number(latest.id)] ? (
+            <div className="text-sm">
+              <p className="font-semibold text-green-600 dark:text-green-400">{fmtDate(confirmedDates[Number(latest.id)])}</p>
+              <p className="text-gray-400 dark:text-gray-500 text-xs">{fmtTime(confirmedDates[Number(latest.id)])}</p>
+            </div>
+          ) : (
+            <span className="text-gray-300 dark:text-gray-700 text-sm">—</span>
+          )}
+        </td>
+
+        {/* Acciones */}
+        <td className="px-4 py-4 whitespace-nowrap" onClick={e => e.stopPropagation()}>
+          <div className="flex items-center gap-2">
+            {isDismissed && (
+              <button
+                type="button"
+                onClick={() => onRestore(latest.id)}
+                className="flex items-center gap-1.5 px-3 py-2.5 rounded-xl text-sm font-bold text-indigo-600 dark:text-indigo-400 border-2 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 active:scale-95 transition-all min-h-[44px]"
+              >
+                <RotateCcw size={14} /> Restaurar
+              </button>
+            )}
+            {hasMultiple && (
+              <button
+                type="button"
+                onClick={() => setExpanded(v => !v)}
+                className="flex items-center gap-1 px-3 py-2.5 rounded-xl text-sm font-bold text-gray-500 dark:text-gray-400 border-2 border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all min-h-[44px]"
+              >
+                <ChevronDown size={14} className={`transition-transform duration-200 ${expanded ? "rotate-180" : ""}`} />
+                Fases ({phases.length})
+              </button>
+            )}
+          </div>
+        </td>
+      </tr>
+
+      {/* Filas de fases adicionales */}
+      {expanded && phases.slice(1).map(phase => {
+        const ps = STATUS_CONFIG[phase.status] || STATUS_CONFIG.pending;
+        const PIcon = ps.icon;
+        return (
+          <tr
+            key={phase.id}
+            className="bg-gray-50 dark:bg-gray-800/50 border-b border-gray-100 dark:border-gray-800 hover:bg-indigo-50/30 dark:hover:bg-indigo-950/10 cursor-pointer transition-colors"
+            onClick={() => onSelect(phase)}
+          >
+            <td className="pl-8 pr-4 py-3 whitespace-nowrap">
+              <p className="font-mono font-bold text-base text-indigo-400 dark:text-indigo-500">#{phase.id}</p>
+              <p className="text-xs text-gray-400 dark:text-gray-600">Fase {phase.fase || "—"}</p>
+            </td>
+            <td className="px-4 py-3 whitespace-nowrap" />
+            <td className="px-4 py-3 whitespace-nowrap">
+              <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-xl border font-bold text-sm ${ps.bg} ${ps.text} ${ps.border}`}>
+                <PIcon size={13} className={ps.iconColor} />
+                {ps.label}
+              </span>
+            </td>
+            <td className="px-4 py-3 text-gray-500 dark:text-gray-400 text-sm" colSpan={2}>
+              {phase.nombre_material || phase.product_name || "—"}
+            </td>
+            <td className="px-4 py-3 whitespace-nowrap text-sm text-gray-400 dark:text-gray-500">
+              <p>{fmtDate(phase.created_at)}</p>
+              <p>{fmtTime(phase.created_at)}</p>
+            </td>
+            <td />
+            <td />
+          </tr>
+        );
+      })}
+    </>
+  );
+}
+
 export default function PublicHistory() {
-  const [samples, setSamples] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const { planta: plantaParam } = useParams();
+  const decodedPlanta = plantaParam ? decodeURIComponent(plantaParam) : "";
+  const [samples, setSamples]           = useState([]);
+  const [loading, setLoading]           = useState(true);
   const [selectedSample, setSelectedSample] = useState(null);
-  const [expandedOrders, setExpandedOrders] = useState(new Set());
-  const [searchText, setSearchText] = useState("");
-  const [statusFilter, setStatusFilter] = useState("all");
-  const [plantaFilter, setPlantaFilter] = useState("");
-  const [dateFrom, setDateFrom] = useState("");
-  const [dateTo, setDateTo] = useState("");
-  const { dark, toggle } = useTheme();
+  const [searchText, setSearchText]     = useState("");
+  const { dark } = useTheme();
 
   const [dismissedIds, setDismissedIds] = useState(() => {
     try { return new Set(JSON.parse(localStorage.getItem("qc_dismissed_ids") || "[]")); }
     catch { return new Set(); }
   });
+
+  const confirmedDates = useMemo(() => {
+    try { return JSON.parse(localStorage.getItem("qc_confirmed_at") || "{}"); }
+    catch { return {}; }
+  }, []);
 
   const restoreSample = useCallback((id) => {
     setDismissedIds(prev => {
@@ -170,14 +272,6 @@ export default function PublicHistory() {
     });
   }, []);
 
-  const handleFilterChange = useCallback((filters) => {
-    setSearchText(typeof filters.search === "string" ? filters.search : "");
-    setStatusFilter(filters.status || "all");
-    setPlantaFilter(filters.planta || "");
-    if (Object.prototype.hasOwnProperty.call(filters, "dateFrom")) setDateFrom(filters.dateFrom || "");
-    if (Object.prototype.hasOwnProperty.call(filters, "dateTo")) setDateTo(filters.dateTo || "");
-  }, []);
-
   useEffect(() => {
     axios.get("/api/samples/public")
       .then(r => setSamples(Array.isArray(r.data) ? r.data : []))
@@ -185,7 +279,14 @@ export default function PublicHistory() {
       .finally(() => setLoading(false));
   }, []);
 
-  const sorted = useMemo(() => sortByDateDesc(samples), [samples]);
+  const plantaSamples = useMemo(() => {
+    return samples.filter(s =>
+      (s.status === "completed" || (["rejected", "cancelled"].includes(s.status) && dismissedIds.has(Number(s.id)))) &&
+      (!decodedPlanta || s.planta === decodedPlanta)
+    );
+  }, [samples, decodedPlanta, dismissedIds]);
+
+  const sorted = useMemo(() => sortByDateDesc(plantaSamples), [plantaSamples]);
 
   const grouped = useMemo(() => {
     const map = new Map();
@@ -203,259 +304,138 @@ export default function PublicHistory() {
 
   const filteredGrouped = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    const planta = plantaFilter.trim().toUpperCase();
-    const df = dateFrom ? new Date(dateFrom + "T00:00:00") : null;
-    const dt = dateTo   ? new Date(dateTo   + "T23:59:59") : null;
-
+    if (!q) return grouped;
     return grouped.filter(({ phases }) =>
       phases.some(s => {
-        if (q) {
-          const hay = [s.codigo_orden, s.code, s.nombre_material, s.product_name, s.codigo_material]
-            .filter(Boolean).join(" ").toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        if (statusFilter && statusFilter !== "all" && s.status !== statusFilter) return false;
-        if (planta && (s.planta || "").toUpperCase() !== planta) return false;
-        if (df || dt) {
-          const created = s.created_at ? new Date(s.created_at) : null;
-          if (!created) return false;
-          if (df && created < df) return false;
-          if (dt && created > dt) return false;
-        }
-        return true;
+        const hay = [s.codigo_orden, s.code, s.nombre_material, s.product_name, s.codigo_material, s.numero_empleado]
+          .filter(Boolean).join(" ").toLowerCase();
+        return hay.includes(q);
       })
     );
-  }, [grouped, searchText, statusFilter, plantaFilter, dateFrom, dateTo]);
-
-  const toggleOrder = key => {
-    setExpandedOrders(prev => {
-      const next = new Set(prev);
-      next.has(key) ? next.delete(key) : next.add(key);
-      return next;
-    });
-  };
+  }, [grouped, searchText]);
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-gray-950 flex flex-col">
-      {/* Header */}
-      <header className="bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-800 sticky top-0 z-20 shadow-sm dark:shadow-none">
-        <div className="w-full px-4 h-14 flex items-center justify-between gap-4">
+    <div className={`min-h-screen bg-gray-100 dark:bg-gray-950 ${dark ? "dark" : ""} flex flex-col`}>
 
-          {/* Left: brand + page badge */}
-          <div className="flex items-center gap-2.5 flex-shrink-0">
-            <div className="w-7 h-7 bg-indigo-600 rounded-lg flex items-center justify-center">
-              <FlaskConical size={14} className="text-white" />
+      {/* ── Header ── */}
+      <header className="bg-white dark:bg-gray-900 border-b-2 border-gray-200 dark:border-gray-800 sticky top-0 z-20 shadow-sm h-16">
+        <div className="w-full h-full px-4 flex items-center gap-4 relative">
+
+          {/* Logo */}
+          <img src="/LogoKao.png" alt="KAO" className="h-8 w-auto flex-shrink-0" />
+
+          {/* Regresar */}
+          <Link
+            to={decodedPlanta ? `/ordenes/${encodeURIComponent(decodedPlanta)}` : "/ordenes"}
+            className="flex items-center gap-1 px-3 py-2 rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 active:scale-95 transition-all flex-shrink-0 min-h-[44px]"
+          >
+            <ChevronLeft size={16} /> Regresar
+          </Link>
+
+          {/* Título centrado */}
+          {decodedPlanta && (
+            <div className="absolute left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none select-none">
+              <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-widest leading-none mb-0.5">Historial</p>
+              <p className="font-black text-gray-900 dark:text-white text-xl leading-none tracking-tight">{decodedPlanta}</p>
             </div>
-            <span className="font-bold text-gray-900 dark:text-white text-sm">QC Track</span>
-            <span className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 px-2 py-1 rounded-lg">
-              <History size={12} /> Historial
-            </span>
-          </div>
+          )}
 
-          {/* Center: search + filters */}
-          <div className="flex-1 min-w-0 flex justify-center px-2">
-            <div className="w-full max-w-2xl">
-              <SearchBar
-                placeholder="Buscar por orden o material…"
-                onFilterChange={handleFilterChange}
-                showStatusFilter
-                showPlantaFilter
-                showDateFilter
-                persistFilters={false}
-              />
-            </div>
-          </div>
-
-          {/* Right: theme toggle + nav links */}
-          <div className="flex items-center gap-2 flex-shrink-0">
-            <button
-              onClick={toggle}
-              className="p-1.5 rounded-lg text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-all"
-            >
-              {dark ? <Sun size={15} className="text-amber-400" /> : <Moon size={15} className="text-indigo-500" />}
-            </button>
-            <Link to="/"
-              className="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
-              title="Volver al estado público"
-            >
-              <ArrowLeft size={14} />
-              <span className="hidden sm:inline">Volver</span>
-            </Link>
-            <Link to="/login"
-              className="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
-              title="Acceso analistas"
-            >
-              <LogIn size={14} />
-              <span className="hidden sm:inline">Acceso analistas</span>
-            </Link>
+          {/* Buscador — derecha */}
+          <div className="ml-auto w-72 relative flex-shrink-0">
+            <input
+              type="text"
+              value={searchText}
+              onChange={e => setSearchText(e.target.value)}
+              placeholder="Buscar orden, material…"
+              className="w-full border-2 border-gray-200 dark:border-gray-700 rounded-xl px-4 py-2.5 text-base bg-gray-50 dark:bg-gray-800 text-gray-900 dark:text-white placeholder-gray-400 focus:outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-400/20 transition-all min-h-[48px]"
+            />
+            {searchText && (
+              <button
+                onClick={() => setSearchText("")}
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 transition-colors"
+              >
+                <X size={15} />
+              </button>
+            )}
           </div>
 
         </div>
       </header>
 
-      <div className="flex-1 w-full px-4 py-6 space-y-4">
+      {/* ── Contenido ── */}
+      <div className="flex-1 w-full px-4 py-6">
 
-        {/* Table */}
-        {loading ? (
-          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl overflow-hidden animate-pulse">
-            <div className="h-10 border-b border-gray-200 dark:border-gray-800" />
-            {[1, 2, 3, 4, 5].map(i => (
-              <div key={i} className="flex items-center gap-4 px-4 py-3 border-b border-gray-100 dark:border-gray-800 last:border-0">
-                <div className="h-4 w-24 bg-gray-200 dark:bg-gray-700 rounded" />
-                <div className="h-4 w-40 bg-gray-100 dark:bg-gray-800 rounded flex-1" />
-                <div className="h-5 w-20 bg-gray-100 dark:bg-gray-800 rounded-full" />
-              </div>
-            ))}
-          </div>
-        ) : filteredGrouped.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-20 gap-3 text-center">
-            <div className="w-12 h-12 rounded-2xl bg-gray-100 dark:bg-gray-800 flex items-center justify-center">
-              <Package size={22} className="text-gray-400 dark:text-gray-600" />
-            </div>
-            <p className="text-sm font-medium text-gray-500 dark:text-gray-400">
-              {searchText ? `Sin resultados para "${searchText}"` : "Sin resultados con los filtros actuales"}
-            </p>
-          </div>
-        ) : (
-          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl overflow-hidden shadow-sm dark:shadow-none">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left">
-                <thead className="sticky top-0 z-10">
-                  <tr className="border-b border-gray-200 dark:border-gray-800">
-                    <th className="w-8" />
-                    <th className="px-4 py-3 text-[11px] font-semibold text-indigo-400 dark:text-indigo-500 uppercase tracking-wider whitespace-nowrap">Ticket</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">
-                      Orden
-                      <span className="ml-2 text-[10px] font-bold text-indigo-500 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-900/40 border border-indigo-200 dark:border-indigo-700 rounded px-1.5 py-0.5 normal-case tracking-normal">
-                        {filteredGrouped.length}
-                      </span>
-                    </th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider text-center whitespace-nowrap">Fase</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Material</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Estado</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Cierre</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Registro</th>
-                    <th className="px-4 py-3 w-10" />
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredGrouped.map(({ key, latest, phases }) => {
-                    const isExpanded = expandedOrders.has(key);
-                    const hasMultiple = phases.length > 1;
-                    const rows = isExpanded ? phases : [latest];
-                    return rows.map((sample, i) => {
-                      const closure = getClosureInfo(sample);
-                      const isFirst = i === 0;
-                      const isSubRow = isExpanded && !isFirst;
-                      return (
-                        <tr
-                          key={sample.id}
-                          className={`border-b border-gray-100 dark:border-gray-800/60 last:border-0 cursor-pointer transition-colors group ${
-                            isSubRow
-                              ? "bg-indigo-50/30 dark:bg-indigo-950/10 hover:bg-indigo-50/60 dark:hover:bg-indigo-950/20 border-l-2 border-l-indigo-300 dark:border-l-indigo-700"
-                              : "hover:bg-indigo-50/40 dark:hover:bg-indigo-950/10"
-                          }`}
-                          onClick={() => setSelectedSample(sample)}
-                        >
-                          {/* Expand toggle */}
-                          <td className="w-8 pl-3 text-center" onClick={e => e.stopPropagation()}>
-                            {isFirst && hasMultiple ? (
-                              <button
-                                onClick={() => toggleOrder(key)}
-                                className="w-6 h-6 rounded flex items-center justify-center mx-auto hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors"
-                                title={isExpanded ? "Colapsar" : `Ver ${phases.length} fases`}
-                              >
-                                <ChevronDown size={13} className={`text-indigo-500 transition-transform duration-200 ${isExpanded ? "rotate-180" : ""}`} />
-                              </button>
-                            ) : null}
-                          </td>
-
-                          {/* Ticket */}
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <span className={`font-mono font-black text-sm transition-colors ${isSubRow ? "text-indigo-400 dark:text-indigo-500 opacity-60" : "text-indigo-600 dark:text-indigo-400 group-hover:text-indigo-700 dark:group-hover:text-indigo-300"}`}>#{sample.id}</span>
-                          </td>
-
-                          {/* Orden */}
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <div className="flex items-center gap-1.5">
-                              <span className={`font-mono font-bold text-sm group-hover:text-gray-900 dark:group-hover:text-white transition-colors ${isSubRow ? "text-gray-400 dark:text-gray-500 opacity-60" : "text-gray-700 dark:text-gray-300"}`}>
-                                {sample.codigo_orden || sample.code}
-                              </span>
-                              {isFirst && hasMultiple && !isExpanded && (
-                                <span className="text-[10px] font-bold text-indigo-400 dark:text-indigo-500 bg-indigo-50 dark:bg-indigo-900/30 border border-indigo-200 dark:border-indigo-700 rounded px-1">
-                                  ×{phases.length}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-
-                          {/* Fase */}
-                          <td className="px-4 py-3 whitespace-nowrap text-center">
-                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-semibold ${
-                              (sample.fase || 1) > 1
-                                ? "bg-blue-50 dark:bg-blue-950 border-blue-400 dark:border-blue-500 text-blue-600 dark:text-blue-300"
-                                : "bg-gray-100 dark:bg-gray-800 border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300"
-                            }`}>
-                              <span className={`w-1.5 h-1.5 rounded-full ${(sample.fase || 1) > 1 ? "bg-blue-500" : "bg-current"}`} />
-                              F{sample.fase || 1}
-                            </span>
-                          </td>
-
-                          {/* Material */}
-                          <td className="px-4 py-3 text-sm text-gray-800 dark:text-gray-200 max-w-[180px] truncate font-medium">
-                            {sample.nombre_material || sample.product_name}
-                          </td>
-
-                          {/* Estado */}
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <SampleStatusBadge status={sample.status} />
-                          </td>
-
-                          {/* Cierre */}
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-semibold ${closure.classes}`}>
-                              <span className="w-1.5 h-1.5 rounded-full bg-current" />
-                              {closure.label}
-                            </span>
-                          </td>
-
-                          {/* Registro (fecha + hora) */}
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <span className="text-xs font-medium text-gray-600 dark:text-gray-400 block">{fmtDate(sample.created_at)}</span>
-                            <span className="text-xs text-gray-400 dark:text-gray-600 font-mono">{fmtTime(sample.created_at)}</span>
-                          </td>
-
-                          {/* Restaurar */}
-                          <td className="px-2 py-3 whitespace-nowrap" onClick={e => e.stopPropagation()}>
-                            {dismissedIds.has(Number(sample.id)) && (
-                              <button
-                                type="button"
-                                onClick={() => restoreSample(sample.id)}
-                                className="p-1.5 rounded-lg text-gray-400 dark:text-gray-500 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 hover:text-indigo-500 dark:hover:text-indigo-400 transition-all"
-                                title="Restaurar en PublicStatus"
-                              >
-                                <RotateCcw size={13} />
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    });
-                  })}
-                </tbody>
-              </table>
-            </div>
+        {/* Loading */}
+        {loading && (
+          <div className="flex flex-col items-center justify-center py-16 gap-4">
+            <div className="w-10 h-10 border-4 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+            <p className="text-gray-500 font-semibold text-lg">Cargando historial…</p>
           </div>
         )}
+
+        {/* Sin resultados */}
+        {!loading && filteredGrouped.length === 0 && (
+          <div className="text-center py-16">
+            <Package size={56} className="mx-auto mb-4 text-gray-300" />
+            <p className="font-bold text-gray-500 dark:text-gray-400 text-xl">
+              {searchText ? `Sin resultados para "${searchText}"` : "No hay registros en el historial"}
+            </p>
+            {searchText && (
+              <button onClick={() => setSearchText("")} className="mt-3 text-indigo-600 font-bold text-base hover:underline">
+                Limpiar búsqueda
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Tabla */}
+        {!loading && filteredGrouped.length > 0 && (
+          <>
+            <p className="text-gray-500 dark:text-gray-400 text-base font-semibold mb-4">
+              {filteredGrouped.length} {filteredGrouped.length === 1 ? "orden" : "órdenes"} encontradas
+            </p>
+            <div className="bg-white dark:bg-gray-900 border-2 border-gray-200 dark:border-gray-700 rounded-2xl overflow-hidden shadow-sm">
+              <div className="overflow-x-auto">
+                <table className="w-full">
+                  <thead>
+                    <tr className="bg-gray-50 dark:bg-gray-800 border-b-2 border-gray-200 dark:border-gray-700">
+                      <th className="px-4 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Ticket</th>
+                      <th className="px-4 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">N° Orden</th>
+                      <th className="px-4 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Estado</th>
+                      <th className="px-4 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Material</th>
+                      <th className="px-4 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Reactor</th>
+                      <th className="px-4 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Turno</th>
+                      <th className="px-4 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Fecha</th>
+                      <th className="px-4 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Confirmado</th>
+                      <th className="px-4 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
+                    {filteredGrouped.map(group => (
+                      <OrderRow
+                        key={group.key}
+                        group={group}
+                        onSelect={setSelectedSample}
+                        onRestore={restoreSample}
+                        dismissedIds={dismissedIds}
+                        confirmedDates={confirmedDates}
+                      />
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </>
+        )}
       </div>
+
+      <footer className="text-center text-gray-400 text-sm py-4 border-t border-gray-200 dark:border-gray-800">
+        QC Track · Sistema de Control de Calidad
+      </footer>
 
       {selectedSample && (
         <DetailModal sample={selectedSample} onClose={() => setSelectedSample(null)} />
       )}
-
-      <footer className="text-center text-gray-300 dark:text-gray-700 text-xs py-4 border-t border-gray-200 dark:border-gray-900">
-        QC Track · Sistema de Control de Calidad
-      </footer>
     </div>
   );
 }

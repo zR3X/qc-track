@@ -4,6 +4,9 @@ export default {
   darkMode: "class",
   theme: {
     extend: {
+      height: {
+        '18': '4.5rem',
+      },
       fontFamily: {
         sans: ["'Red Hat Text'", "system-ui", "-apple-system", "sans-serif"],
         display: ["'Red Hat Display'", "system-ui", "-apple-system", "sans-serif"],

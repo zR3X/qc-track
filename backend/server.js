@@ -13,6 +13,7 @@ const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: "*" },
 });
+app.set("io", io);
 
 app.use(cors());
 app.use(express.json());
@@ -78,6 +79,10 @@ db.execute("ALTER TABLE muestras ADD COLUMN fase INT NOT NULL DEFAULT 1")
     if (!dup) console.error("Migración muestras fase:", e.code || e.errno, msg);
   });
 
+// Migrar grupo_turno a valores T1/T2/T3/Mixto
+db.execute("ALTER TABLE Registo_ccr MODIFY COLUMN grupo_turno VARCHAR(20) NOT NULL")
+  .catch(() => {});
+
 // Columna resultado_porcentaje en pasos_muestra
 db.execute("ALTER TABLE pasos_muestra ADD COLUMN resultado_porcentaje DECIMAL(5,2) NULL")
   .catch(e => {
@@ -85,6 +90,62 @@ db.execute("ALTER TABLE pasos_muestra ADD COLUMN resultado_porcentaje DECIMAL(5,
     const dup = e.errno === 1060 || e.code === "ER_DUP_FIELDNAME" || msg.includes("Duplicate column name") || msg.includes("already exists");
     if (!dup) console.error("Migración pasos_muestra resultado_porcentaje:", e.code || e.errno, msg);
   });
+
+// Nuevas tablas por categoría
+db.execute(`CREATE TABLE IF NOT EXISTS tanques (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  codigo VARCHAR(20) NOT NULL,
+  planta VARCHAR(100) NOT NULL DEFAULT '',
+  tanque VARCHAR(100) NOT NULL DEFAULT '',
+  codigo_material VARCHAR(100) NULL,
+  numero_empleado VARCHAR(50) NOT NULL,
+  nombre_empleado VARCHAR(255),
+  apellido_empleado VARCHAR(255),
+  grupo_turno VARCHAR(20) NOT NULL,
+  estado VARCHAR(20) NOT NULL DEFAULT 'pendiente',
+  creado_en DATETIME NOT NULL,
+  actualizado_en DATETIME NULL
+)`).catch(e => console.error("Tabla tanques:", e.message));
+
+// Migrar tabla tanques: agregar planta y tanque si la tabla ya existe sin ellas
+db.execute("ALTER TABLE tanques ADD COLUMN planta VARCHAR(100) NOT NULL DEFAULT ''")
+  .catch(() => {});
+db.execute("ALTER TABLE tanques ADD COLUMN tanque VARCHAR(100) NOT NULL DEFAULT ''")
+  .catch(() => {});
+db.execute("ALTER TABLE tanques MODIFY COLUMN codigo_material VARCHAR(100) NULL")
+  .catch(() => {});
+
+db.execute(`CREATE TABLE IF NOT EXISTS materias_primas (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  codigo VARCHAR(20) NOT NULL,
+  tipo VARCHAR(20) NOT NULL,
+  lote VARCHAR(100) NOT NULL,
+  codigo_material VARCHAR(100) NOT NULL,
+  nombre_material VARCHAR(255) NULL,
+  numero_empleado VARCHAR(50) NOT NULL,
+  nombre_empleado VARCHAR(255),
+  apellido_empleado VARCHAR(255),
+  grupo_turno VARCHAR(20) NOT NULL,
+  estado VARCHAR(20) NOT NULL DEFAULT 'pendiente',
+  creado_en DATETIME NOT NULL,
+  actualizado_en DATETIME NULL
+)`).catch(e => console.error("Tabla materias_primas:", e.message));
+db.execute("ALTER TABLE materias_primas ADD COLUMN nombre_material VARCHAR(255) NULL")
+  .catch(() => {});
+
+db.execute(`CREATE TABLE IF NOT EXISTS analisis_varios (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  codigo VARCHAR(20) NOT NULL,
+  material VARCHAR(255) NOT NULL,
+  numero_empleado VARCHAR(50) NOT NULL,
+  nombre_empleado VARCHAR(255),
+  apellido_empleado VARCHAR(255),
+  grupo_turno VARCHAR(20) NOT NULL,
+  parametros TEXT,
+  estado VARCHAR(20) NOT NULL DEFAULT 'pendiente',
+  creado_en DATETIME NOT NULL,
+  actualizado_en DATETIME NULL
+)`).catch(e => console.error("Tabla analisis_varios:", e.message));
 
 // Socket.io — rooms por muestra
 io.on("connection", (socket) => {
@@ -176,14 +237,13 @@ app.post("/api/new-sample", async (req, res) => {
          FROM muestras m
          JOIN Registo_ccr rc ON rc.muestra_id = m.id
          WHERE rc.codigo_orden = ?
-           AND m.estado != 'cancelada'
-           AND m.aprobacion_resultado IS NULL
+           AND m.estado NOT IN ('cancelada', 'completada', 'rechazada')
          LIMIT 1`,
         [codigo_orden]
       );
       if (activeRow) {
         return res.status(409).json({
-          error: `La orden ${codigo_orden} tiene la fase ${activeRow.fase || 1} activa. Debe ser confirmada por el jefe de turno antes de registrar una nueva fase.`,
+          error: `La orden ${codigo_orden} tiene la fase ${activeRow.fase || 1} activa. Debe completarse antes de registrar una nueva fase.`,
         });
       }
     }
@@ -203,10 +263,10 @@ app.post("/api/new-sample", async (req, res) => {
 
     const [result] = await db.execute(
       "INSERT INTO muestras (codigo, nombre_producto, lote, descripcion, asignado_a, creado_por, creado_en, fase) VALUES (?,?,?,?,?,?,?,?)",
-      [`MCA-${year}-000`, product_name, batch || null, description || null, null, null, nowUTC(), fase]
+      [`OP-0`, product_name, batch || null, description || null, null, null, nowUTC(), fase]
     );
     const sampleId = result.insertId;
-    const code = `MCA-${year}-${String(sampleId).padStart(3, "0")}`;
+    const code = `OP-${sampleId}`;
     await db.execute("UPDATE muestras SET codigo=? WHERE id=?", [code, sampleId]);
 
     const [stepTypes] = await db.execute(
@@ -298,6 +358,11 @@ app.use("/api/chat",      require("./routes/chat"));
 app.use("/api/analytics", require("./routes/analytics"));
 app.use("/api/audit",     require("./routes/audit"));
 app.use("/api/display",   require("./routes/display"));
+app.use("/api/presence",  require("./routes/presence"));
+app.use("/api/tanques",         require("./routes/tanques"));
+app.use("/api/materias-primas", require("./routes/materias-primas"));
+app.use("/api/analisis-varios", require("./routes/analisis-varios"));
+app.use("/api/lookup",          require("./routes/lookup"));
 
 app.get("/api/health", (req, res) => res.json({ status: "ok" }));
 

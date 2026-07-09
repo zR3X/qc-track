@@ -8,10 +8,10 @@ const STATUS = {
 
 export default function SampleStatusBadge({ status, size = "sm" }) {
   const cfg = STATUS[status] || STATUS.pending;
-  const padding = size === "lg" ? "px-4 py-1.5 text-sm" : "px-2.5 py-0.5 text-xs";
+  const padding = size === "lg" ? "px-4 py-2 text-base" : "px-3 py-1 text-sm";
   return (
-    <span className={`inline-flex items-center gap-1.5 font-semibold rounded-full border ${cfg.classes} ${padding}`}>
-      <span className={`w-1.5 h-1.5 rounded-full ${status === "in_progress" ? "bg-blue-500 animate-pulse" : "bg-current"}`} />
+    <span className={`inline-flex items-center gap-2 font-bold rounded-full border-2 ${cfg.classes} ${padding}`}>
+      <span className={`w-2 h-2 rounded-full flex-shrink-0 ${status === "in_progress" ? "bg-blue-500 animate-pulse" : "bg-current"}`} />
       {cfg.label}
     </span>
   );

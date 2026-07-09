@@ -521,6 +521,11 @@ router.put("/:id", authMiddleware(["admin", "analyst"]), async (req, res) => {
       WHERE id=?
     `, [product_name ?? null, batch ?? null, description ?? null, assigned_to ?? null, estadoDB, req.params.id]);
 
+    if (status) {
+      const io = req.app.get("io");
+      if (io) io.emit("sample-status-changed", { id: Number(req.params.id), status });
+    }
+
     res.json({ success: true });
   } catch (e) {
     res.status(500).json({ error: "Error del servidor" });
@@ -624,21 +629,11 @@ router.put("/:id/steps/:stepId", authMiddleware(["admin", "analyst"]), async (re
         [estadoMuestra, req.params.id]
       );
     } else if (allDone) {
-      if (isLastStep && status === "passed") {
-        estadoMuestra = "en_proceso";
-        approvalPending = true;
-        await db.execute(
-          `UPDATE muestras SET estado=?, aprobacion_pendiente=1, aprobacion_resultado=NULL,
-           aprobado_por=NULL, aprobado_en=NULL, actualizado_en=CURRENT_TIMESTAMP WHERE id=?`,
-          [estadoMuestra, req.params.id]
-        );
-      } else {
-        estadoMuestra = "completada";
-        await db.execute(
-          "UPDATE muestras SET estado=?, aprobacion_pendiente=0, actualizado_en=CURRENT_TIMESTAMP WHERE id=?",
-          [estadoMuestra, req.params.id]
-        );
-      }
+      estadoMuestra = "completada";
+      await db.execute(
+        "UPDATE muestras SET estado=?, aprobacion_pendiente=0, actualizado_en=CURRENT_TIMESTAMP WHERE id=?",
+        [estadoMuestra, req.params.id]
+      );
     } else if (estados.some(s => s !== "pendiente")) {
       estadoMuestra = "en_proceso";
       await db.execute(
@@ -658,11 +653,71 @@ router.put("/:id/steps/:stepId", authMiddleware(["admin", "analyst"]), async (re
        prevStepData?.estado || null, estadoDB, notes || null, req.user.id, nowUTC()]
     );
 
+    const newStatus = STATUS_MUESTRA[estadoMuestra] || estadoMuestra;
+
+    // Emitir pasos actualizados en tiempo real
+    const [updatedSteps] = await db.execute(`
+      SELECT pm.id, pm.estado, pm.notas, pm.resultado_porcentaje,
+             tp.nombre as step_name, tp.orden as order_index, tp.color
+      FROM pasos_muestra pm
+      JOIN tipos_paso tp ON pm.tipo_paso_id = tp.id
+      WHERE pm.muestra_id = ?
+      ORDER BY tp.orden
+    `, [req.params.id]);
+    const io = req.app.get("io");
+    if (io) io.emit("sample-steps-updated", {
+      sampleId: Number(req.params.id),
+      status: newStatus,
+      steps: updatedSteps.map(r => ({
+        id: r.id,
+        status: STATUS_PASO[r.estado] || r.estado,
+        step_name: r.step_name,
+        order_index: r.order_index,
+        color: r.color,
+        notes: r.notas || null,
+        resultado_porcentaje: r.resultado_porcentaje ?? null,
+      })),
+    });
+
     res.json({
       success: true,
-      sampleStatus: STATUS_MUESTRA[estadoMuestra] || estadoMuestra,
+      sampleStatus: newStatus,
       approvalPending,
+      resultadoEnviado: estadoMuestra === "completada",
     });
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "Error del servidor" });
+  }
+});
+
+// ── ENVIAR RESULTADO: completar muestra con todos los pasos aprobados ────────
+router.post("/:id/completar", authMiddleware(["admin", "analyst"]), async (req, res) => {
+  try {
+    const [[sample]] = await db.execute("SELECT * FROM muestras WHERE id=?", [req.params.id]);
+    if (!sample) return res.status(404).json({ error: "Muestra no encontrada" });
+    if (sample.estado === "completada") return res.status(400).json({ error: "La muestra ya está completada" });
+    if (sample.estado === "cancelada")  return res.status(400).json({ error: "No se puede completar una muestra cancelada" });
+
+    const [allSteps] = await db.execute("SELECT estado FROM pasos_muestra WHERE muestra_id=?", [req.params.id]);
+    const estados = allSteps.map(s => s.estado);
+    const allDone = estados.every(s => s === "aprobado" || s === "omitido");
+    if (!allDone) return res.status(400).json({ error: "Aún hay pasos pendientes" });
+
+    const now = nowUTC();
+    await db.execute(
+      "UPDATE muestras SET estado='completada', aprobacion_pendiente=0, actualizado_en=? WHERE id=?",
+      [now, req.params.id]
+    );
+    await db.execute(
+      "INSERT INTO historial_muestras (muestra_id, accion, estado_anterior, estado_nuevo, realizado_por, realizado_en) VALUES (?,?,?,?,?,?)",
+      [req.params.id, "resultado_enviado", sample.estado, "completada", req.user.id, now]
+    );
+
+    const io = req.app.get("io");
+    if (io) io.emit("sample-status-changed", { id: Number(req.params.id), status: "completed" });
+
+    res.json({ success: true });
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: "Error del servidor" });
@@ -707,6 +762,26 @@ router.post("/:id/retry", authMiddleware(["admin", "analyst"]), async (req, res)
       [req.params.id, "reintento_iniciado", "rechazada", "pendiente", req.user.id, nowUTC()]
     );
 
+    const [retrySteps] = await db.execute(`
+      SELECT pm.id, pm.estado, tp.nombre as step_name, tp.orden as order_index, tp.color
+      FROM pasos_muestra pm
+      JOIN tipos_paso tp ON pm.tipo_paso_id = tp.id
+      WHERE pm.muestra_id = ?
+      ORDER BY tp.orden
+    `, [req.params.id]);
+    const io = req.app.get("io");
+    if (io) io.emit("sample-steps-updated", {
+      sampleId: Number(req.params.id),
+      status: "pending",
+      steps: retrySteps.map(r => ({
+        id: r.id,
+        status: STATUS_PASO[r.estado] || r.estado,
+        step_name: r.step_name,
+        order_index: r.order_index,
+        color: r.color,
+      })),
+    });
+
     res.json({ success: true, attempt: newAttempt });
   } catch (e) {
     res.status(500).json({ error: "Error del servidor" });
@@ -729,6 +804,9 @@ router.post("/:id/cancel", authMiddleware(["admin", "analyst"]), async (req, res
       "INSERT INTO historial_muestras (muestra_id, accion, estado_anterior, estado_nuevo, realizado_por, realizado_en) VALUES (?,?,?,?,?,?)",
       [req.params.id, "muestra_cancelada", sample.estado, "cancelada", req.user.id, nowUTC()]
     );
+
+    const io = req.app.get("io");
+    if (io) io.emit("sample-status-changed", { id: Number(req.params.id), status: "cancelled" });
 
     res.json({ success: true });
   } catch (e) {

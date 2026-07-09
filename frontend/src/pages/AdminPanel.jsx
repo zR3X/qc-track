@@ -85,7 +85,6 @@ function UsersTab({ listSearch = "" }) {
   const ROLE_COLORS = {
     admin:      "text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950 border-purple-300 dark:border-purple-800",
     analyst:    "text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950 border-blue-300 dark:border-blue-800",
-    jefe_turno: "text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950 border-amber-300 dark:border-amber-800",
   };
 
   const q = listSearch.trim().toLowerCase();
@@ -136,7 +135,6 @@ function UsersTab({ listSearch = "" }) {
               <select value={form.role} onChange={e => setForm(f => ({ ...f, role: e.target.value }))}
                 className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500">
                 <option value="analyst">Analista</option>
-                <option value="jefe_turno">Jefe de turno</option>
                 <option value="admin">Administrador</option>
               </select>
             </div>
@@ -215,7 +213,6 @@ function UsersTab({ listSearch = "" }) {
                     <select value={editForm.role} onChange={e => setEditForm(f => ({ ...f, role: e.target.value }))}
                       className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-indigo-500">
                       <option value="analyst">Analista</option>
-                      <option value="jefe_turno">Jefe de turno</option>
                       <option value="admin">Administrador</option>
                     </select>
                   </div>

@@ -31,6 +31,14 @@ const STYLES = `
   }
 `;
 
+/* ─── Plantas fijas ──────────────────────────────────────────────────────── */
+const PLANTAS = [
+  { key: "HIDROGENACION", label: "HIDROGENACIÓN" },
+  { key: "MULTIPROPOSITOS", label: "MULTIPROPÓSITOS" },
+  { key: "NITRILOS", label: "NITRILOS" },
+  { key: "QUATERNARIOS", label: "QUATERNARIOS" },
+];
+
 /* ─── Helpers ─────────────────────────────────────────────────────────────── */
 const STATUS_META = {
   pendiente:  { label: "PENDIENTE",  text: "#b45309", border: "#f59e0b", bg: "#fffbeb" },
@@ -93,6 +101,7 @@ export default function DisplayBoard() {
   const [scale,      setScale]      = useState(() => parseFloat(localStorage.getItem("display_scale") || "1"));
   const [tvMode,     setTvMode]     = useState(() => localStorage.getItem("display_tv") === "1");
   const [isFs,       setIsFs]       = useState(false);
+  const [presence,   setPresence]   = useState([]);
   const prevRef = useRef({});
   const now = useClock();
 
@@ -173,6 +182,19 @@ export default function DisplayBoard() {
     const id = setInterval(load, 20000);
     return () => clearInterval(id);
   }, [load]);
+
+  // Presencia de plantas operador
+  const loadPresence = useCallback(async () => {
+    try {
+      const { data } = await axios.get("/api/presence");
+      setPresence(data);
+    } catch {}
+  }, []);
+  useEffect(() => {
+    loadPresence();
+    const id = setInterval(loadPresence, 15000);
+    return () => clearInterval(id);
+  }, [loadPresence]);
 
   useEffect(() => {
     const es = new EventSource("/api/events");
@@ -414,11 +436,43 @@ export default function DisplayBoard() {
 
         {/* ── FOOTER ── */}
         <footer style={{ background: "#fff", borderTop: "2px solid #e4e8f4", padding: tvMode ? "12px 2rem" : "10px 2rem", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0, boxShadow: "0 -1px 8px rgba(99,102,241,0.05)" }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-            <span className="live-dot" style={{ width: 8, height: 8, borderRadius: "50%", background: "#6366f1" }} />
-            <span style={{ fontSize: tvMode ? "0.8rem" : "0.65rem", fontWeight: 700, letterSpacing: "0.18em", color: "#6366f1", textTransform: "uppercase" }}>En vivo</span>
+
+          {/* Izquierda: EN VIVO + dots presencia */}
+          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span className="live-dot" style={{ width: 8, height: 8, borderRadius: "50%", background: "#6366f1" }} />
+              <span style={{ fontSize: tvMode ? "0.8rem" : "0.65rem", fontWeight: 700, letterSpacing: "0.18em", color: "#6366f1", textTransform: "uppercase" }}>En vivo</span>
+            </div>
+
+            <div style={{ display: "flex", alignItems: "center", gap: tvMode ? 16 : 10, borderLeft: "1.5px solid #e0e4f0", paddingLeft: tvMode ? 16 : 10 }}>
+              {PLANTAS.map(planta => {
+                const p = presence.find(x => x.plant === planta.key);
+                const online = p?.online ?? false;
+                const nunca  = !p; // nunca ha hecho ping
+                const dotColor = online ? "#22c55e" : nunca ? "#94a3b8" : "#ef4444";
+                const textColor = online ? "#15803d" : nunca ? "#94a3b8" : "#b91c1c";
+                return (
+                  <div key={planta.key} style={{ display: "flex", alignItems: "center", gap: 5 }}
+                    title={`${planta.key} — ${online ? "En línea" : nunca ? "Sin actividad" : "Desconectado"}`}>
+                    <span style={{
+                      width: tvMode ? 12 : 9,
+                      height: tvMode ? 12 : 9,
+                      borderRadius: "50%",
+                      background: dotColor,
+                      boxShadow: online ? "0 0 7px rgba(34,197,94,0.8)" : "none",
+                      flexShrink: 0,
+                      animation: online ? "blink-dot 2s ease-in-out infinite" : "none",
+                    }} />
+                    <span style={{ fontSize: tvMode ? "0.72rem" : "0.58rem", fontWeight: 800, letterSpacing: "0.07em", color: textColor, textTransform: "uppercase" }}>
+                      {planta.label}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
+          {/* Centro: leyenda de estados */}
           <div style={{ display: "flex", alignItems: "center", gap: 20 }}>
             {Object.entries(STATUS_META).map(([k, m]) => (
               <div key={k} style={{ display: "flex", alignItems: "center", gap: 6 }}>
@@ -428,6 +482,7 @@ export default function DisplayBoard() {
             ))}
           </div>
 
+          {/* Derecha: última actualización */}
           <p style={{ fontSize: tvMode ? "0.75rem" : "0.62rem", color: "#94a3b8", fontFamily: "'Red Hat Mono',monospace" }}>
             {lastUpdate
               ? `Actualizado ${String(lastUpdate.getHours()).padStart(2,"0")}:${String(lastUpdate.getMinutes()).padStart(2,"0")}:${String(lastUpdate.getSeconds()).padStart(2,"0")}`

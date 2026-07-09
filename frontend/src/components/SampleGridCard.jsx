@@ -1,5 +1,5 @@
 import { memo, useMemo } from "react";
-import { User, Calendar, MessageSquare, Pin, ShieldCheck, StickyNote, Expand, Plus, Archive } from "lucide-react";
+import { User, Calendar, MessageSquare, Pin, StickyNote, Expand, Plus, Archive } from "lucide-react";
 import SampleStatusBadge from "./SampleStatusBadge";
 import { fmtDate, fmtTime } from "../utils/date";
 
@@ -121,11 +121,6 @@ export const SampleGridCard = memo(function SampleGridCard({
               <span className={`font-bold text-xs leading-tight ${sample.codigo_orden ? "text-indigo-600 dark:text-indigo-400" : "text-gray-800 dark:text-gray-200"}`}>
                 {sample.codigo_orden || sample.code}
               </span>
-              {sample.approval_pending && (
-                <span className="inline-flex items-center gap-0.5 text-[9px] font-bold uppercase bg-amber-200 dark:bg-amber-900/60 text-amber-950 dark:text-amber-100 px-1 py-0.5 rounded border border-amber-400/60 flex-shrink-0" title="Pendiente de confirmación del jefe de turno">
-                  <ShieldCheck size={9} />
-                </span>
-              )}
             </div>
             <p className="font-semibold text-gray-900 dark:text-white text-xs leading-tight truncate max-w-[10rem]" title={sample.nombre_material || sample.product_name}>
               {sample.nombre_material || sample.product_name}

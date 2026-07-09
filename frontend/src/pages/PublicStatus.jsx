@@ -1,13 +1,15 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
-import { Link } from "react-router-dom";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
+import { Link, useParams } from "react-router-dom";
 import axios from "axios";
 import {
   FlaskConical, AlertCircle,
-  LogIn, Sun, Moon, X, Plus, Pin, MessageSquare,
-  Check, Clock, Loader, SkipForward, ShieldCheck, User, Calendar, History, ChevronDown,
-  CheckCircle2, XCircle, Archive,
+  X, Plus, Pin, MessageSquare,
+  Check, Clock, Loader, SkipForward, User, History, ChevronDown,
+  CheckCircle2, XCircle, Archive, ChevronLeft, ChevronRight, Factory, MoreVertical, Columns3,
 } from "lucide-react";
 import SearchBar from "../components/SearchBar";
+import { getSocket } from "../lib/socket";
 import { SampleGridCard, HIDDEN_STEPS } from "../components/SampleGridCard";
 import ChatPanel from "../components/ChatPanel";
 import SampleStatusBadge from "../components/SampleStatusBadge";
@@ -18,8 +20,8 @@ import { fmtDate, fmtTime } from "../utils/date";
 const PAGE_SIZE = 20;
 const AUTO_HIDE_AFTER_HOURS = 24;
 
-const INPUT_CLS = "w-full bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all placeholder-gray-400 dark:placeholder-gray-600 disabled:opacity-50";
-const LABEL_CLS = "block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1";
+const INPUT_CLS = "w-full bg-gray-50 dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl px-3 py-3 text-base focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 transition-all placeholder-gray-400 dark:placeholder-gray-600 disabled:opacity-50";
+const LABEL_CLS = "block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-1";
 
 const STEPS = [
   { label: "Turno y Empleado" },
@@ -39,20 +41,20 @@ function StepIndicator({ current }) {
     <div className="flex items-center gap-0 mb-6">
       {STEPS.map((s, i) => (
         <div key={i} className="flex items-center flex-1 last:flex-none">
-          <div className="flex flex-col items-center gap-1">
-            <div className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold transition-all ${
+          <div className="flex flex-col items-center gap-1.5">
+            <div className={`w-10 h-10 rounded-full flex items-center justify-center text-base font-bold transition-all ${
               i < current ? "bg-indigo-600 text-white" :
               i === current ? "bg-indigo-600 text-white ring-4 ring-indigo-100 dark:ring-indigo-900/40" :
               "bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-600"
             }`}>
               {i < current ? "✓" : i + 1}
             </div>
-            <span className={`text-[10px] font-medium whitespace-nowrap ${i === current ? "text-indigo-600 dark:text-indigo-400" : "text-gray-400 dark:text-gray-600"}`}>
+            <span className={`text-xs font-semibold whitespace-nowrap ${i === current ? "text-indigo-600 dark:text-indigo-400" : "text-gray-400 dark:text-gray-600"}`}>
               {s.label}
             </span>
           </div>
           {i < STEPS.length - 1 && (
-            <div className={`flex-1 h-0.5 mx-1 mb-4 transition-all ${i < current ? "bg-indigo-500" : "bg-gray-200 dark:bg-gray-700"}`} />
+            <div className={`flex-1 h-0.5 mx-1 mb-5 transition-all ${i < current ? "bg-indigo-500" : "bg-gray-200 dark:bg-gray-700"}`} />
           )}
         </div>
       ))}
@@ -60,19 +62,22 @@ function StepIndicator({ current }) {
   );
 }
 
-function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initialCodigoOrden = "" }) {
+function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initialCodigoOrden = "", initialPlanta = "" }) {
   const [step, setStep] = useState(0);
   const [createdSample, setCreatedSample] = useState(null);
   const [form, setForm] = useState({
     product_name: "", batch: "", description: "",
     grupo_turno: "", codigo_orden: initialCodigoOrden,
     numero_empleado: "", nombre_empleado: "", apellido_empleado: "",
-    planta: "", codigo_reactor: "", nombre_reactor: "",
+    planta: initialPlanta, codigo_reactor: "", nombre_reactor: "",
     codigo_material: "", nombre_material: "",
     fases: "", comentarios: "",
   });
   const [plantas, setPlantas] = useState([]);
   const [reactores, setReactores] = useState([]);
+  const [reactorQuery, setReactorQuery] = useState("");
+  const [reactorOpen, setReactorOpen] = useState(false);
+  const reactorRef = useRef(null);
   const [materiales, setMateriales] = useState([]);
   const [matSugerencias, setMatSugerencias] = useState([]);
   const [empSugerencias, setEmpSugerencias] = useState([]);
@@ -92,9 +97,9 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
     return matches.reduce((a, b) => ((a.attempt || 1) >= (b.attempt || 1) ? a : b));
   }, [form.codigo_orden, samples]);
 
-  // Nueva fase: la orden más reciente está completada Y ya fue confirmada por el jefe de turno
-  const esNuevaFase = ordenDuplicada?.status === "completed" && !!ordenDuplicada?.approval_result;
-  // Orden bloqueante: existe una fase activa que aún no fue confirmada por el jefe de turno
+  // Nueva fase: la orden más reciente está completada
+  const esNuevaFase = ordenDuplicada?.status === "completed";
+  // Orden bloqueante: existe una fase activa que aún no fue completada
   const ordenBloqueada = !!ordenDuplicada && !esNuevaFase;
 
   // Auto-rellenar campos desde la muestra completada al detectar nueva fase
@@ -117,6 +122,7 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
 
   useEffect(() => {
     setReactores([]);
+    setReactorQuery("");
     setMateriales([]);
     setMatSugerencias([]);
     setForm(f => ({ ...f, codigo_reactor: "", nombre_reactor: "", codigo_material: "", nombre_material: "" }));
@@ -124,6 +130,12 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
     axios.get(`/api/ccr/reactores?planta=${encodeURIComponent(form.planta)}`)
       .then(r => setReactores(r.data)).catch(() => {});
   }, [form.planta]);
+
+  useEffect(() => {
+    const handler = (e) => { if (reactorRef.current && !reactorRef.current.contains(e.target)) setReactorOpen(false); };
+    document.addEventListener("mousedown", handler);
+    return () => document.removeEventListener("mousedown", handler);
+  }, []);
 
   useEffect(() => {
     setMateriales([]);
@@ -249,13 +261,13 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
             <div className="flex gap-2 w-full">
               <button
                 onClick={() => onCreated(createdSample)}
-                className="flex-1 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 py-2.5 rounded-xl text-sm font-semibold transition-all"
+                className="flex-1 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 py-4 rounded-xl text-base font-semibold active:scale-95 transition-all"
               >
                 Cerrar
               </button>
               <button
                 onClick={() => { onCreated(createdSample); onViewSample?.(createdSample); }}
-                className="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white py-2.5 rounded-xl text-sm font-bold transition-all"
+                className="flex-1 bg-indigo-600 hover:bg-indigo-500 text-white py-4 rounded-xl text-base font-bold active:scale-95 transition-all"
               >
                 Ver muestra
               </button>
@@ -272,7 +284,7 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
 
         <div className="flex items-center justify-between mb-4">
           <h3 className="text-lg font-bold text-gray-900 dark:text-white">Nueva Muestra</h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-600 dark:hover:text-white transition-colors"><X size={18} /></button>
+          <button onClick={onClose} className="w-11 h-11 flex items-center justify-center rounded-xl text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all"><X size={20} /></button>
         </div>
 
         <StepIndicator current={step} />
@@ -286,19 +298,19 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className={LABEL_CLS}>Turno *</label>
-                  <div className="flex gap-1.5">
-                    {["A", "B", "C", "D"].map(t => (
+                  <div className="flex gap-2">
+                    {["T1", "T2", "T3", "Mixto"].map(t => (
                       <button key={t} type="button" onClick={() => set("grupo_turno", t)}
-                        className={`flex-1 py-3 rounded-lg text-sm font-bold border transition-all ${
+                        className={`flex-1 py-4 rounded-xl text-base font-bold border-2 transition-all ${
                           form.grupo_turno === t
-                            ? "bg-indigo-600 border-indigo-600 text-white"
+                            ? "bg-indigo-600 border-indigo-600 text-white shadow-md shadow-indigo-500/30"
                             : "bg-gray-50 dark:bg-gray-800 border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:border-indigo-400"
                         }`}>{t}</button>
                     ))}
                   </div>
                 </div>
                 <div>
-                  <label className={LABEL_CLS}>Código de Orden</label>
+                  <label className={LABEL_CLS}>Código de Orden (8 dígitos)</label>
                   <input value={form.codigo_orden}
                     onChange={e => {
                       const val = e.target.value.replace(/\D/g, "").slice(0, 8);
@@ -312,10 +324,10 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
                     }`}
                   />
                   {form.codigo_orden && !form.codigo_orden.startsWith("3") && (
-                    <p className="text-[11px] text-red-500 dark:text-red-400 mt-1">El código debe empezar con 3</p>
+                    <p className="text-xs text-red-500 dark:text-red-400 mt-1 font-medium">El código debe empezar con 3</p>
                   )}
                   {form.codigo_orden && form.codigo_orden.startsWith("3") && form.codigo_orden.length < 8 && (
-                    <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-1">{8 - form.codigo_orden.length} dígitos restantes</p>
+                    <p className="text-xs text-gray-400 dark:text-gray-500 mt-1 font-medium">Te faltan {8 - form.codigo_orden.length} dígitos</p>
                   )}
                 </div>
               </div>
@@ -357,7 +369,7 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
                   <div className="flex-1 relative">
                     <input value={form.numero_empleado}
                       onChange={e => set("numero_empleado", e.target.value.replace(/\D/g, "").slice(0, 4))}
-                      placeholder="Ej: 1234" maxLength={4} autoComplete="off" className={INPUT_CLS}
+                      placeholder="Ej: 1234" maxLength={4} autoComplete="off" className={`${INPUT_CLS} text-base font-semibold`}
                     />
                     {loadingEmp && (
                       <span className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 border-2 border-indigo-300 border-t-indigo-600 rounded-full animate-spin" />
@@ -367,9 +379,9 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
                         {empSugerencias.map((emp, i) => (
                           <li key={`${emp.numero}-${i}`}>
                             <button type="button" onClick={() => seleccionarEmpleado(emp)}
-                              className="w-full text-left px-3 py-2.5 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 transition-colors">
-                              <span className="font-mono text-xs text-indigo-600 dark:text-indigo-400">{emp.numero}</span>
-                              <span className="ml-2 text-xs text-gray-700 dark:text-gray-300">{emp.nombre} {emp.apellido}</span>
+                              className="w-full text-left px-3 py-3 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 active:bg-indigo-100 dark:active:bg-indigo-900/40 transition-colors min-h-[48px] flex flex-col justify-center">
+                              <span className="font-mono text-sm font-bold text-indigo-600 dark:text-indigo-400">{emp.numero}</span>
+                              <span className="text-sm text-gray-700 dark:text-gray-300">{emp.nombre} {emp.apellido}</span>
                             </button>
                           </li>
                         ))}
@@ -377,7 +389,7 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
                     )}
                   </div>
                   <button type="button" onClick={confirmarEmpleado} disabled={!empleadoBuscado}
-                    className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white rounded-lg text-sm font-bold transition-all flex-shrink-0">
+                    className="px-4 py-3 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white rounded-xl text-base font-bold transition-all flex-shrink-0 min-h-[48px] min-w-[52px]">
                     OK
                   </button>
                 </div>
@@ -441,17 +453,68 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
                   <div className="grid grid-cols-2 gap-3">
                     <div>
                       <label className={LABEL_CLS}>Planta</label>
-                      <select value={form.planta} onChange={e => set("planta", e.target.value)} className={INPUT_CLS}>
-                        <option value="">— Seleccionar —</option>
-                        {plantas.map(p => <option key={p} value={p}>{p}</option>)}
-                      </select>
+                      {initialPlanta
+                        ? <div className={`${INPUT_CLS} flex items-center gap-2 cursor-default`}>
+                            <span className="w-2 h-2 rounded-full bg-indigo-500 flex-shrink-0" />
+                            <span className="font-semibold text-indigo-600 dark:text-indigo-400">{form.planta}</span>
+                          </div>
+                        : <select value={form.planta} onChange={e => set("planta", e.target.value)} className={INPUT_CLS}>
+                            <option value="">— Seleccionar —</option>
+                            {plantas.map(p => <option key={p} value={p}>{p}</option>)}
+                          </select>
+                      }
                     </div>
-                    <div>
+                    <div ref={reactorRef} className="relative">
                       <label className={LABEL_CLS}>Reactor</label>
-                      <select value={form.codigo_reactor} onChange={handleReactorChange} disabled={!form.planta} className={INPUT_CLS}>
-                        <option value="">— Seleccionar —</option>
-                        {reactores.map(r => <option key={r.codigo} value={r.codigo}>{r.nombre}</option>)}
-                      </select>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          readOnly={!form.planta}
+                          disabled={!form.planta}
+                          value={reactorQuery}
+                          placeholder={form.planta ? "Buscar reactor…" : "Selecciona planta primero"}
+                          className={INPUT_CLS}
+                          onFocus={() => form.planta && setReactorOpen(true)}
+                          onChange={e => { setReactorQuery(e.target.value); setReactorOpen(true); }}
+                        />
+                        {reactorQuery && (
+                          <button type="button" onClick={() => {
+                            setReactorQuery("");
+                            setReactorOpen(false);
+                            setForm(f => ({ ...f, codigo_reactor: "", nombre_reactor: "", codigo_material: "", nombre_material: "" }));
+                          }} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600">
+                            <X size={13} />
+                          </button>
+                        )}
+                      </div>
+                      {reactorOpen && reactores.length > 0 && (
+                        <div className="absolute z-50 mt-1 w-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl shadow-lg max-h-52 overflow-y-auto">
+                          {reactores
+                            .filter(r => {
+                              const prefix = r.nombre?.split(" ")[0] || "";
+                              const code = r.nombre?.match(/\(([^)]+)\)/)?.[1] || "";
+                              const label = `${prefix} ${code}`.toLowerCase();
+                              return !reactorQuery.trim() || label.includes(reactorQuery.toLowerCase());
+                            })
+                            .map(r => {
+                              const prefix = r.nombre?.split(" ")[0] || r.codigo;
+                              const code = r.nombre?.match(/\(([^)]+)\)/)?.[1];
+                              return (
+                                <button key={r.codigo} type="button"
+                                  onMouseDown={() => {
+                                    const label = code ? `${prefix} (${code})` : r.nombre;
+                                    setReactorQuery(label);
+                                    setReactorOpen(false);
+                                    setForm(f => ({ ...f, codigo_reactor: r.codigo, nombre_reactor: r.nombre, codigo_material: "", nombre_material: "" }));
+                                  }}
+                                  className="w-full text-left px-4 py-3.5 text-base hover:bg-gray-50 dark:hover:bg-gray-700 active:bg-gray-100 dark:active:bg-gray-600 transition-colors border-b border-gray-50 dark:border-gray-700 last:border-0 flex items-center gap-2 min-h-[52px]">
+                                  <span className="font-mono font-bold text-gray-700 dark:text-gray-200">{prefix}</span>
+                                  {code && <span className="text-indigo-600 dark:text-indigo-400 font-bold">({code})</span>}
+                                </button>
+                              );
+                            })}
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-3">
@@ -465,9 +528,9 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
                           {matSugerencias.map((m, i) => (
                             <li key={`${m.codigo}-${i}`}>
                               <button type="button" onClick={() => seleccionarMaterial(m)}
-                                className="w-full text-left px-3 py-2 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 text-gray-800 dark:text-gray-200 transition-colors">
-                                <span className="font-mono text-xs text-indigo-600 dark:text-indigo-400">{m.codigo}</span>
-                                <span className="ml-2 truncate text-xs text-gray-500 dark:text-gray-400">{m.nombre}</span>
+                                className="w-full text-left px-3 py-3 hover:bg-indigo-50 dark:hover:bg-indigo-900/20 active:bg-indigo-100 dark:active:bg-indigo-900/40 text-gray-800 dark:text-gray-200 transition-colors min-h-[48px] flex flex-col justify-center">
+                                <span className="font-mono text-sm font-bold text-indigo-600 dark:text-indigo-400">{m.codigo}</span>
+                                <span className="truncate text-sm text-gray-500 dark:text-gray-400">{m.nombre}</span>
                               </button>
                             </li>
                           ))}
@@ -499,20 +562,20 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
         <div className="flex gap-2 mt-6">
           <button type="button"
             onClick={() => step === 0 ? onClose() : setStep(s => s - 1)}
-            className="flex-1 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 py-2 rounded-lg text-sm font-medium transition-all">
+            className="flex-1 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 py-3 rounded-xl text-base font-semibold transition-all">
             {step === 0 ? "Cancelar" : "← Atrás"}
           </button>
           {step < 1 ? (
             <button type="button"
               onClick={() => setStep(s => s + 1)}
               disabled={!canNext[step] || (step === 0 && ordenBloqueada)}
-              className="flex-1 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white py-2 rounded-lg text-sm font-semibold transition-all">
+              className="flex-1 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white py-3 rounded-xl text-base font-bold transition-all shadow-md shadow-indigo-500/30">
               Siguiente →
             </button>
           ) : (
             <button type="button" onClick={handleSubmit} disabled={loading || ordenBloqueada || (esNuevaFase && !form.comentarios.trim())}
-              className="flex-1 bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white py-2 rounded-lg text-sm font-semibold transition-all flex items-center justify-center gap-2">
-              {loading ? <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : null}
+              className="flex-1 bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white py-3 rounded-xl text-base font-bold transition-all shadow-md shadow-green-500/30 flex items-center justify-center gap-2">
+              {loading ? <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : null}
               {esNuevaFase ? "Registrar nueva fase" : "Crear Muestra"}
             </button>
           )}
@@ -531,17 +594,40 @@ const STEP_DOT_CFG = {
 };
 
 /* ── Individual step cell ── */
+const STEP_CELL_CFG = {
+  passed:      { label: "Aprobado",   icon: Check,       bg: "bg-green-50 dark:bg-green-950",    border: "border-2 border-green-400 dark:border-green-500",    iconColor: "text-green-500 dark:text-green-400",    pulse: false },
+  failed:      { label: "Fallido",    icon: X,           bg: "bg-red-50 dark:bg-red-950",        border: "border-2 border-red-400 dark:border-red-500",        iconColor: "text-red-500 dark:text-red-400",        pulse: false },
+  in_progress: { label: "En Proceso", icon: Loader,      bg: "bg-blue-50 dark:bg-blue-950",      border: "border-2 border-blue-400 dark:border-blue-500",      iconColor: "text-blue-500 dark:text-blue-400",      pulse: true  },
+  skipped:     { label: "Omitido",    icon: SkipForward, bg: "bg-yellow-50 dark:bg-yellow-950",  border: "border-2 border-yellow-400 dark:border-yellow-500",  iconColor: "text-yellow-500 dark:text-yellow-400",  pulse: false },
+  pending:     { label: "Pendiente",  icon: Clock,       bg: "bg-gray-100 dark:bg-gray-800",     border: "border-2 border-gray-300 dark:border-gray-600",      iconColor: "text-gray-400 dark:text-gray-500",      pulse: false },
+};
+
 function StepCell({ steps, stepName }) {
   const s = (steps || []).find(x => x.step_name === stepName);
   const status = s?.status || "pending";
-  const cfg = STEP_DOT_CFG[status] || STEP_DOT_CFG.pending;
+  const cfg = STEP_CELL_CFG[status] || STEP_CELL_CFG.pending;
   const Icon = cfg.icon;
+  const notes = s?.notes?.trim();
+
+  if (notes) {
+    return (
+      <div className={`rounded-lg px-2.5 py-1.5 ${cfg.bg} ${cfg.border} max-w-[140px] min-w-[80px]`}>
+        <p className={`text-[10px] font-bold uppercase tracking-wider leading-none mb-1 ${cfg.iconColor}`}>
+          {cfg.label}
+        </p>
+        <p className="text-xs text-gray-700 dark:text-gray-200 leading-snug line-clamp-2">
+          {notes}
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col items-center gap-1">
-      <div className={`w-8 h-8 rounded-full flex items-center justify-center ${cfg.bg} ${cfg.pulse ? "animate-pulse" : ""}`}>
-        <Icon size={14} className={`${cfg.iconColor} ${cfg.pulse ? "animate-spin" : ""}`} />
+      <div className={`w-9 h-9 rounded-full flex items-center justify-center ${cfg.bg} ${cfg.border}`}>
+        <Icon size={16} className={`${cfg.iconColor} ${cfg.pulse ? "animate-spin" : ""}`} />
       </div>
-      <span className="text-[9px] text-gray-400 dark:text-gray-500 leading-none">{cfg.label}</span>
+      <span className="text-[10px] text-gray-400 dark:text-gray-500 font-semibold leading-none">{cfg.label}</span>
     </div>
   );
 }
@@ -609,9 +695,6 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
   const statusMeta = STATUS_MODAL[sample.status] || STATUS_MODAL.pending;
   const StatusIcon = statusMeta.Ic;
 
-  // JT confirmed result
-  const hasJTResult = selectedPhaseSample.approval_result === "aprobado" || selectedPhaseSample.approval_result === "rechazado";
-  const isJTApproved = selectedPhaseSample.approval_result === "aprobado";
 
   // Analyst result — only from the "Resultado" step
   const resultadoStep = (selectedPhaseSample.steps || []).find(
@@ -621,66 +704,68 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
   const analystPassed = resultadoStep?.status === "passed";
   const analystHasVerdict = analystFailed || analystPassed;
 
-  // keep old alias for clarity
-  const hasResult = hasJTResult;
-  const isApproved = isJTApproved;
 
   return (
     <div className="fixed inset-0 bg-black/50 dark:bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-3 sm:p-4" onClick={onClose}>
-      <div className="flex items-stretch gap-3 w-full max-w-5xl" onClick={e => e.stopPropagation()}>
+      <div className="flex items-stretch gap-3 w-full max-w-5xl h-[90vh]" onClick={e => e.stopPropagation()}>
 
         {/* ── Detail panel ── */}
-        <div className="bg-white dark:bg-gray-900 rounded-2xl flex-1 shadow-2xl flex flex-col max-h-[90vh] min-w-0 overflow-hidden">
+        <div className="bg-white dark:bg-gray-900 rounded-2xl flex-1 shadow-2xl flex flex-col min-w-0 overflow-hidden">
 
           {/* Thick status stripe */}
           <div className={`h-2 flex-shrink-0 ${statusMeta.bar}`} />
 
           {/* ── Header ── */}
-          <div className="px-6 pt-5 pb-4 flex-shrink-0">
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
-                {/* Order number */}
-                <p className="text-xs font-mono font-black text-indigo-500 dark:text-indigo-400 uppercase tracking-widest leading-none mb-2 select-none">Ticket <span className="text-lg">#{sample.id}</span></p>
-                <div className="flex items-baseline gap-2.5 flex-wrap mb-1">
-                  <span className="font-black text-3xl text-gray-900 dark:text-white font-mono tracking-tight leading-none">
-                    {sample.codigo_orden || sample.code}
+          <div className="px-6 pt-6 pb-5 flex-shrink-0">
+            {/* Row 1: ticket id + status + close */}
+            <div className="flex items-center justify-between gap-2 mb-4">
+              <div className="flex items-center gap-2.5">
+                <span className="text-xs font-mono font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest select-none">Ticket</span>
+                <span className="font-mono font-black text-indigo-600 dark:text-indigo-400 text-xl">#{sample.id}</span>
+                {sample.attempt > 1 && (
+                  <span className="text-sm bg-orange-100 dark:bg-orange-900/40 text-orange-600 dark:text-orange-300 border border-orange-200 dark:border-orange-700 px-2.5 py-1 rounded-full font-bold">
+                    Intento {sample.attempt}
                   </span>
-                  {sample.attempt > 1 && (
-                    <span className="text-sm bg-orange-100 dark:bg-orange-900/40 text-orange-600 dark:text-orange-300 border border-orange-200 dark:border-orange-700 px-2 py-0.5 rounded-full font-bold">
-                      Intento {sample.attempt}
-                    </span>
-                  )}
-                </div>
-                {/* Material code + name */}
-                <div className="flex items-baseline gap-2 flex-wrap">
-                  {sample.codigo_material && (
-                    <span className="text-xs font-mono font-bold text-indigo-500 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 px-1.5 py-0.5 rounded flex-shrink-0">
-                      {sample.codigo_material}
-                    </span>
-                  )}
-                  <p className="text-base font-semibold text-gray-600 dark:text-gray-300 leading-snug">
-                    {sample.nombre_material || sample.product_name}
-                  </p>
-                </div>
-                {/* Reactor */}
-                {(sample.nombre_reactor || sample.codigo_reactor) && (
-                  <p className="text-xs text-gray-400 dark:text-gray-500 mt-0.5">
-                    {sample.nombre_reactor || sample.codigo_reactor}
-                  </p>
                 )}
               </div>
-
-              {/* Status pill + close */}
-              <div className="flex items-center gap-2 flex-shrink-0 pt-0.5">
-                <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border ${statusMeta.badge}`}>
-                  <StatusIcon size={11} className={sample.status === "in_progress" ? "animate-spin" : ""} />
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-bold border ${statusMeta.badge}`}>
+                  <StatusIcon size={13} className={sample.status === "in_progress" ? "animate-spin" : ""} />
                   {statusMeta.label}
                 </span>
-                <button onClick={onClose} className="p-1.5 rounded-lg text-gray-400 hover:text-gray-600 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
-                  <X size={16} />
+                <button onClick={onClose} className="w-11 h-11 flex items-center justify-center rounded-xl text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all flex-shrink-0">
+                  <X size={20} />
                 </button>
               </div>
             </div>
+
+            {/* Row 2: orden (hero) */}
+            <p className="font-black text-4xl text-gray-900 dark:text-white font-mono tracking-tight leading-none mb-4">
+              {sample.codigo_orden || sample.code}
+            </p>
+
+            {/* Row 3: material */}
+            <div className="flex items-center gap-2.5 mb-2.5">
+              {sample.codigo_material && (
+                <span className="text-sm font-mono font-bold text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 px-2.5 py-1 rounded flex-shrink-0">
+                  {sample.codigo_material}
+                </span>
+              )}
+              <p className="text-base font-bold text-gray-800 dark:text-gray-100 leading-snug truncate">
+                {sample.nombre_material || sample.product_name}
+              </p>
+            </div>
+
+            {/* Row 4: reactor */}
+            {(sample.nombre_reactor || sample.codigo_reactor) && (() => {
+              const reactorDisplay = sample.nombre_reactor?.match(/\(([^)]+)\)/)?.[1] || sample.codigo_reactor;
+              return (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest flex-shrink-0">Reactor</span>
+                  <span className="text-sm font-mono font-semibold text-gray-600 dark:text-gray-300">{reactorDisplay}</span>
+                </div>
+              );
+            })()}
 
             {/* Phase tabs — only when multiple phases */}
             {phaseSamples.length > 1 && (
@@ -695,7 +780,7 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
                       type="button"
                       key={phaseSample.id}
                       onClick={() => setSelectedPhaseIndex(idx)}
-                      className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all border ${
+                      className={`flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold active:scale-95 transition-all border min-h-[44px] ${
                         isSelected
                           ? "border-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400"
                           : "border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:border-gray-300 dark:hover:border-gray-600"
@@ -720,92 +805,38 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
 
             {/* RESULT — the most important thing, operator-first */}
 
-            {/* Analyst verdict — shown whenever analyst has submitted (pending JT or already confirmed) */}
+            {/* Analyst verdict — shown whenever analyst has submitted */}
             {analystHasVerdict && (
-              <div className={`rounded-2xl overflow-hidden shadow-lg flex flex-col ${
-                analystFailed ? "shadow-red-500/40" : "shadow-emerald-500/40"
+              <div className={`rounded-2xl flex items-center gap-4 px-5 py-4 ${
+                analystFailed ? "bg-red-500" : "bg-emerald-500"
               }`}>
-                {/* Top: verdict */}
-                <div className={`px-6 py-6 flex flex-col items-center gap-3 text-center ${
-                  analystFailed ? "bg-red-500" : "bg-emerald-500"
-                }`}>
-                  <div className="w-14 h-14 rounded-full bg-white/20 ring-4 ring-white/30 flex items-center justify-center flex-shrink-0">
-                    {analystFailed
-                      ? <XCircle size={30} className="text-white" />
-                      : <CheckCircle2 size={30} className="text-white" />
-                    }
-                  </div>
-                  <div>
-                    <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mb-1">
-                      Resultado del analista
-                    </p>
-                    <p className="text-white font-black text-3xl leading-tight tracking-tight">
-                      {analystFailed ? "NO PASÓ" : "SÍ PASÓ"}
-                    </p>
-                  </div>
+                <div className="w-14 h-14 rounded-full bg-white/20 ring-2 ring-white/30 flex items-center justify-center flex-shrink-0">
+                  {analystFailed
+                    ? <XCircle size={28} className="text-white" />
+                    : <CheckCircle2 size={28} className="text-white" />
+                  }
                 </div>
-
-                {/* Bottom: observation */}
-                {resultadoStep?.notes && (
-                  <div className={`px-6 py-4 flex items-start gap-3 ${
-                    analystFailed ? "bg-red-600/70" : "bg-emerald-600/70"
-                  }`}>
-                    <div className={`w-px self-stretch ${analystFailed ? "bg-red-400/40" : "bg-emerald-400/40"}`} />
-                    <div>
-                      <p className="text-[10px] font-black uppercase tracking-widest text-white/50 mb-1">Observación</p>
-                      <p className="text-white text-sm leading-snug">{resultadoStep.notes}</p>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* JT status — pending or confirmed */}
-            {selectedPhaseSample.approval_pending && !hasJTResult && (
-              <div className="rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 px-5 py-4 flex items-center gap-3">
-                <div className="w-8 h-8 rounded-lg bg-amber-400 flex items-center justify-center flex-shrink-0 animate-pulse">
-                  <Clock size={16} className="text-white" />
-                </div>
-                <div>
-                  <p className="text-xs font-bold text-amber-700 dark:text-amber-300 uppercase tracking-wider mb-0.5">Jefe de turno</p>
-                  <p className="text-sm font-semibold text-amber-800 dark:text-amber-200">Pendiente de confirmación</p>
-                </div>
-              </div>
-            )}
-            {hasJTResult && (
-              <div className={`rounded-xl px-4 py-3 flex items-center gap-3 border ${
-                isJTApproved
-                  ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800"
-                  : "bg-red-50 dark:bg-red-950/30 border-red-200 dark:border-red-800"
-              }`}>
-                <span className={`w-2 h-2 rounded-full flex-shrink-0 ${isJTApproved ? "bg-emerald-500" : "bg-red-500"}`} />
-                <div>
-                  <p className={`text-[10px] font-bold uppercase tracking-wider mb-0.5 ${isJTApproved ? "text-emerald-600 dark:text-emerald-400" : "text-red-600 dark:text-red-400"}`}>Jefe de turno</p>
-                  <p className={`text-sm font-semibold ${isJTApproved ? "text-emerald-800 dark:text-emerald-200" : "text-red-800 dark:text-red-200"}`}>
-                    {isJTApproved ? "Confirmado — Conforme" : "Confirmado — No conforme"}
+                <div className="min-w-0">
+                  <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mb-0.5">
+                    Resultado del analista
                   </p>
+                  <p className="text-white font-black text-3xl leading-tight tracking-tight">
+                    {analystFailed ? "NO PASÓ" : "SÍ PASÓ"}
+                  </p>
+                  {resultadoStep?.notes && (
+                    <p className="text-white/90 text-sm leading-snug mt-1">
+                      {resultadoStep.notes}
+                    </p>
+                  )}
                 </div>
               </div>
             )}
 
             {/* Operator comments */}
             {selectedPhaseSample.comentarios && (
-              <div className="pl-3 border-l-2 border-amber-300 dark:border-amber-700">
-                <p className="text-[10px] font-bold text-amber-500 uppercase tracking-widest mb-1">Operador</p>
+              <div className="bg-gray-50 dark:bg-gray-800 rounded-xl px-4 py-3">
+                <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-1">Comentario del operador</p>
                 <p className="text-sm text-gray-700 dark:text-gray-200 leading-relaxed">{selectedPhaseSample.comentarios}</p>
-              </div>
-            )}
-
-            {/* Analyst notes */}
-            {(selectedPhaseSample.steps || []).filter(s => s.notes).length > 0 && (
-              <div className="pl-3 border-l-2 border-indigo-300 dark:border-indigo-700 space-y-2">
-                <p className="text-[10px] font-bold text-indigo-500 uppercase tracking-widest">Analista</p>
-                {(selectedPhaseSample.steps || []).filter(s => s.notes).map(s => (
-                  <div key={s.id}>
-                    <span className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wide">{s.step_name}</span>
-                    <p className="text-sm text-gray-700 dark:text-gray-200 leading-relaxed">{s.notes}</p>
-                  </div>
-                ))}
               </div>
             )}
 
@@ -814,9 +845,9 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
               <button
                 type="button"
                 onClick={() => setShowOrden(v => !v)}
-                className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 transition-colors w-full"
+                className="flex items-center gap-1.5 text-sm font-semibold text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 transition-colors w-full py-2 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800/50 active:scale-95 min-h-[44px]"
               >
-                <ChevronDown size={13} className={`transition-transform ${showOrden ? "rotate-180" : ""}`} />
+                <ChevronDown size={15} className={`transition-transform ${showOrden ? "rotate-180" : ""}`} />
                 Detalles
               </button>
               {showOrden && (
@@ -841,7 +872,7 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
                     <div className="col-span-2 min-w-0">
                       <p className="text-[10px] text-gray-400 dark:text-gray-500">Turno · Operador</p>
                       <p className="text-xs font-semibold text-gray-700 dark:text-gray-200 truncate">
-                        {[sample.grupo_turno ? `Turno ${sample.grupo_turno}` : null, operador].filter(Boolean).join(" · ")}
+                        {[sample.grupo_turno ? sample.grupo_turno.toUpperCase() : null, operador].filter(Boolean).join(" · ")}
                       </p>
                     </div>
                   )}
@@ -850,27 +881,10 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
             </div>
           </div>
 
-          {/* ── Footer ── */}
-          {sample.status !== "cancelled" && (
-            <div className="flex items-center justify-end gap-2 px-6 py-3 border-t border-gray-100 dark:border-gray-800 flex-shrink-0">
-              <button
-                type="button"
-                onClick={() => onPin(sample.id)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                  pinned
-                    ? "text-indigo-600 dark:text-indigo-400"
-                    : "text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300"
-                }`}
-              >
-                <Pin size={13} className={pinned ? "fill-current" : ""} />
-                {pinned ? "Quitar pin" : "Fijar card"}
-              </button>
-            </div>
-          )}
         </div>
 
         {/* ── Chat panel ── */}
-        <div className="w-80 flex-shrink-0 flex flex-col max-h-[90vh]">
+        <div className="w-80 flex-shrink-0 flex flex-col">
           <ChatPanel
             sampleId={sample.id}
             sampleCode={sample.codigo_orden || sample.code}
@@ -878,6 +892,7 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
             senderRole="operator"
             onClose={onClose}
             onRead={onReadChat}
+            stepNotes={(selectedPhaseSample.steps || []).filter(s => s.notes).map(s => ({ step_name: s.step_name, notes: s.notes, status: s.status }))}
           />
         </div>
       </div>
@@ -885,172 +900,193 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
   );
 }
 
-/* ── Table row ── */
-function SampleTableRow({ sample, isNew, onPin, onChat, unreadChat, stepNames, onRowClick, rowIndex, onDismiss }) {
-  const stepMap = useMemo(() => {
-    const m = {};
-    (sample.steps || []).forEach(s => { if (s.step_name) m[s.step_name] = s; });
-    return m;
-  }, [sample.steps]);
+/* ── Sample Row (tabla) ── */
+const ROW_BG = {
+  pending:     "bg-white dark:bg-gray-900 hover:bg-gray-50 dark:hover:bg-gray-800/60",
+  in_progress: "bg-blue-50/30 dark:bg-blue-950/10 hover:bg-blue-50/60 dark:hover:bg-blue-950/20",
+  completed:   "bg-green-50/50 dark:bg-green-950/15 hover:bg-green-50 dark:hover:bg-green-950/25",
+  rejected:    "bg-red-50/30 dark:bg-red-950/10 hover:bg-red-50/60 dark:hover:bg-red-950/20",
+  cancelled:   "bg-white dark:bg-gray-900 opacity-50 grayscale hover:bg-gray-50",
+};
+
+function SampleRow({ sample, isNew, onPin, onChat, unreadChat, stepNames, onRowClick, onDismiss, visibleCols = new Set() }) {
+  const [menuPos, setMenuPos] = useState(null);
+  const [confirming, setConfirming] = useState(false);
+  const menuBtnRef = useRef(null);
+
+  const handleConfirm = (e) => {
+    e.stopPropagation();
+    setConfirming(true);
+    setTimeout(() => onDismiss(sample.id), 700);
+  };
+
+  const calcPos = useCallback(() => {
+    const rect = menuBtnRef.current?.getBoundingClientRect();
+    if (rect) setMenuPos({ top: rect.bottom + 4, right: window.innerWidth - rect.right });
+  }, []);
+
+  useEffect(() => {
+    if (!menuPos) return;
+    window.addEventListener("scroll", calcPos, true);
+    return () => window.removeEventListener("scroll", calcPos, true);
+  }, [!!menuPos, calcPos]);
+
+  const isCompleted = sample.status === "completed";
+  const operador = [sample.nombre_empleado?.split(" ")[0], sample.apellido_empleado?.split(" ")[0]].filter(Boolean).join(" ");
+  const rowBg = ROW_BG[sample.status] || ROW_BG.pending;
 
   return (
     <tr
-      className={`border-b border-gray-100 dark:border-gray-800/60 transition-colors group ${onRowClick ? "cursor-pointer" : ""}
-        ${sample.status === "cancelled" ? "opacity-40 grayscale" : ""}
-        ${isNew ? "bg-emerald-50 dark:bg-emerald-950/20" : "hover:bg-indigo-50/40 dark:hover:bg-indigo-950/10"}
+      className={`border-b border-gray-100 dark:border-gray-800 transition-all duration-200 cursor-pointer
+        ${rowBg}
+        ${isNew ? "outline outline-2 outline-green-400" : ""}
+        ${isCompleted && !confirming ? "outline outline-2 outline-green-400" : ""}
+        ${confirming ? "opacity-50" : ""}
       `}
       onClick={onRowClick ? (e) => { if (e.target.closest("button")) return; onRowClick(sample); } : undefined}
     >
-
       {/* Ticket */}
-      <td className="px-4 py-3 whitespace-nowrap">
-        <span className="font-mono font-black text-sm text-indigo-600 dark:text-indigo-400 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors">#{sample.id}</span>
+      <td className="px-3 py-3 whitespace-nowrap">
+        <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase leading-none mb-0.5">Ticket</p>
+        <p className="font-mono font-black text-2xl text-indigo-600 dark:text-indigo-400 leading-none">#{sample.id}</p>
       </td>
 
-      {/* Orden */}
-      <td className="px-4 py-3 whitespace-nowrap">
-        <div className="flex items-center gap-1.5">
-          <span className="font-mono font-bold text-sm text-gray-700 dark:text-gray-300 group-hover:text-gray-900 dark:group-hover:text-white transition-colors">
-            {sample.codigo_orden || sample.code}
-          </span>
-          {sample.approval_pending && (
-            <span title="Pendiente de confirmación" className="w-4 h-4 rounded-full bg-amber-400 flex items-center justify-center flex-shrink-0">
-              <ShieldCheck size={9} className="text-white" />
-            </span>
-          )}
-        </div>
-      </td>
+      {/* Reactor */}
+      {visibleCols.has("reactor") && (
+        <td className="px-3 py-3 whitespace-nowrap">
+          <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase leading-none mb-0.5">Reactor</p>
+          <p className="font-black text-xl text-gray-900 dark:text-white leading-none">
+            {(() => {
+              const nombre = sample.nombre_reactor || sample.codigo_reactor || "—";
+              const match = nombre.match(/\(([^)]+)\)/);
+              return match ? match[1] : nombre;
+            })()}
+          </p>
+        </td>
+      )}
 
       {/* Material */}
-      <td className="px-4 py-3 max-w-[180px]">
-        <span className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate block" title={sample.nombre_material || sample.product_name}>
-          {sample.nombre_material || sample.product_name}
-        </span>
-        {sample.codigo_material && (
-          <span className="text-xs text-gray-400 dark:text-gray-500 font-mono">{sample.codigo_material}</span>
+      {visibleCols.has("material") && (
+        <td className="px-4 py-3 min-w-[180px]">
+          <p className="font-bold text-base text-gray-800 dark:text-gray-200 leading-tight">{sample.nombre_material || sample.product_name}</p>
+          <p className="font-mono text-sm text-gray-400 dark:text-gray-500">{sample.codigo_orden || sample.code}</p>
+        </td>
+      )}
+
+      {/* Estado / Confirmar */}
+      {visibleCols.has("estado") && <td className="px-3 py-3 whitespace-nowrap">
+        {isCompleted && onDismiss ? (
+          <button
+            type="button"
+            onClick={handleConfirm}
+            disabled={confirming}
+            className={`relative flex items-center gap-2 px-4 py-2.5 rounded-full font-black text-base active:scale-95 border-2 border-green-400 text-white ${
+              confirming
+                ? "bg-green-400 cursor-default scale-95"
+                : "animate-confirm-pulse"
+            }`}
+          >
+            <CheckCircle2 size={18} className="relative z-10" />
+            <span className="relative z-10">{confirming ? "✓ Listo" : "Confirmar"}</span>
+          </button>
+        ) : (
+          <SampleStatusBadge status={sample.status} size="lg" />
         )}
-      </td>
+      </td>}
 
       {/* Turno */}
-      <td className="px-4 py-3 whitespace-nowrap text-center">
-        {sample.grupo_turno ? (
-          <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 font-black text-sm">
-            {sample.grupo_turno}
-          </span>
-        ) : <span className="text-gray-300 dark:text-gray-700">—</span>}
-      </td>
+      {visibleCols.has("turno") && (
+        <td className="px-3 py-3 whitespace-nowrap">
+          {sample.grupo_turno
+            ? <span className="bg-indigo-100 dark:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 font-black text-sm px-3 py-1.5 rounded-xl">{sample.grupo_turno.toUpperCase()}</span>
+            : <span className="text-gray-300 dark:text-gray-700">—</span>}
+        </td>
+      )}
 
       {/* Operador */}
-      <td className="px-4 py-3 whitespace-nowrap">
-        {(sample.nombre_empleado || sample.apellido_empleado) ? (
-          <span className="text-sm font-medium text-gray-800 dark:text-gray-200 truncate block max-w-[120px]">
-            {[sample.nombre_empleado?.split(" ")[0], sample.apellido_empleado?.split(" ")[0]].filter(Boolean).join(" ")}
-          </span>
-        ) : <span className="text-gray-300 dark:text-gray-700">—</span>}
-      </td>
-
-      {/* Analista */}
-      <td className="px-4 py-3 whitespace-nowrap">
-        {sample.assigned_name ? (
-          <span className="text-sm text-gray-500 dark:text-gray-400 truncate block max-w-[100px]">
-            {sample.assigned_name?.split(" ")[0]}
-          </span>
-        ) : (
-          <span className="text-gray-300 dark:text-gray-700">—</span>
-        )}
-      </td>
-
-      {/* Estado */}
-      <td className="px-4 py-3 whitespace-nowrap">
-        <SampleStatusBadge status={sample.status} />
-      </td>
+      {visibleCols.has("operador") && (
+        <td className="px-3 py-3 whitespace-nowrap">
+          {operador
+            ? <span className="flex items-center gap-1.5 text-sm font-semibold text-gray-700 dark:text-gray-300"><User size={13} className="text-gray-400 flex-shrink-0" />{operador}</span>
+            : <span className="text-gray-300 dark:text-gray-700">—</span>}
+        </td>
+      )}
 
       {/* Fase */}
-      <td className="px-4 py-3 whitespace-nowrap text-center">
-        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-semibold ${
-          (sample.fase || 1) > 1
-            ? "bg-blue-50 dark:bg-blue-950 border-blue-400 dark:border-blue-500 text-blue-600 dark:text-blue-300"
-            : "bg-gray-100 dark:bg-gray-800 border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300"
-        }`}>
-          <span className={`w-1.5 h-1.5 rounded-full ${(sample.fase || 1) > 1 ? "bg-blue-500" : "bg-current"}`} />
-          Fase {sample.fase || 1}
-        </span>
-      </td>
-
-      {/* Intentos */}
-      <td className="px-4 py-3 whitespace-nowrap text-center">
-        <span className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-xs font-semibold ${
-          (sample.attempt || 1) > 1
-            ? "bg-orange-50 dark:bg-orange-950 border-orange-400 dark:border-orange-500 text-orange-600 dark:text-orange-300"
-            : "bg-gray-100 dark:bg-gray-800 border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300"
-        }`}>
-          <span className={`w-1.5 h-1.5 rounded-full ${(sample.attempt || 1) > 1 ? "bg-orange-500" : "bg-current"}`} />
-          {sample.attempt || 1}
-        </span>
-      </td>
-
-      {/* Comentarios */}
-      <td className="px-4 py-3 max-w-[200px]">
-        {sample.comentarios ? (
-          <span className="text-xs text-gray-500 dark:text-gray-400 italic truncate block" title={sample.comentarios}>
-            {sample.comentarios}
+      {visibleCols.has("fase") && (
+        <td className="px-3 py-3 whitespace-nowrap">
+          <span className={`text-sm font-bold px-3 py-1.5 rounded-xl border whitespace-nowrap ${
+            (sample.fase || 1) > 1
+              ? "bg-blue-50 dark:bg-blue-950 border-blue-300 dark:border-blue-700 text-blue-600 dark:text-blue-300"
+              : "bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400"
+          }`}>
+            Fase {sample.fase || 1}
           </span>
-        ) : <span className="text-gray-200 dark:text-gray-800">—</span>}
-      </td>
+        </td>
+      )}
 
-      {/* Paso columns (dynamic) */}
-      {stepNames.map(name => (
-        <td key={name} className="px-4 py-3 whitespace-nowrap text-center">
-          <StepCell steps={sample.steps} stepName={name} />
+      {/* Pasos — una columna por paso */}
+      {visibleCols.has("steps") && stepNames.map(name => (
+        <td key={name} className="px-4 py-3 text-center">
+          <div className="flex justify-center">
+            <StepCell steps={sample.steps} stepName={name} />
+          </div>
         </td>
       ))}
 
-      {/* Fecha · Hora */}
-      <td className="px-4 py-3 whitespace-nowrap">
-        <span className="text-xs font-medium text-gray-600 dark:text-gray-400 block">{fmtDate(sample.created_at)}</span>
-        <span className="text-xs text-gray-400 dark:text-gray-600 font-mono">{fmtTime(sample.created_at)}</span>
-      </td>
-
       {/* Acciones */}
-      <td className="px-4 py-3 whitespace-nowrap">
-        <div className="flex items-center gap-1">
-          {sample.status !== "cancelled" && (
-            <>
-              <button
-                type="button"
-                onClick={() => onChat(sample)}
-                className={`relative p-1.5 rounded-lg transition-all ${
-                  unreadChat > 0
-                    ? "bg-red-100 dark:bg-red-900/40 text-red-600 dark:text-red-400"
-                    : "text-gray-400 dark:text-gray-500 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 hover:text-indigo-500"
-                }`}
-                title="Abrir chat"
-              >
-                <MessageSquare size={13} />
-                {unreadChat > 0 && (
-                  <span className="absolute -top-1 -right-1 w-3.5 h-3.5 bg-red-500 text-white text-[8px] font-bold rounded-full flex items-center justify-center leading-none">
-                    {unreadChat > 9 ? "9+" : unreadChat}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => onPin(sample.id)}
-                className="p-1.5 rounded-lg text-gray-400 dark:text-gray-500 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 hover:text-indigo-500 transition-all"
-                title="Fijar como card"
-              >
-                <Pin size={13} />
-              </button>
-            </>
-          )}
-          {(sample.status === "completed" || sample.status === "rejected" || sample.status === "cancelled") && onDismiss && (
+      <td className="px-3 py-3 whitespace-nowrap" onClick={e => e.stopPropagation()}>
+        <div className="flex items-center gap-2">
+          <div className="relative">
             <button
+              ref={menuBtnRef}
               type="button"
-              onClick={(e) => { e.stopPropagation(); onDismiss(sample.id); }}
-              className="p-1.5 rounded-lg text-gray-400 dark:text-gray-500 hover:bg-amber-50 dark:hover:bg-amber-950/30 hover:text-amber-500 dark:hover:text-amber-400 transition-all"
-              title="Enviar al historial"
+              onClick={(e) => { e.stopPropagation(); if (menuPos) { setMenuPos(null); return; } calcPos(); }}
+              className={`relative p-2.5 rounded-xl transition-all ${
+                unreadChat > 0 ? "bg-red-500 text-white shadow-md" : "text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-700"
+              }`}
+              title="Opciones"
             >
-              <Archive size={13} />
+              <MoreVertical size={19} />
+              {unreadChat > 0 && (
+                <span className="absolute -top-1 -right-1 bg-white text-red-500 text-[10px] font-black px-1 rounded-full border border-red-200 leading-none py-0.5">
+                  {unreadChat > 9 ? "9+" : unreadChat}
+                </span>
+              )}
+            </button>
+            {menuPos && createPortal(
+              <>
+                <div className="fixed inset-0" style={{ zIndex: 9998 }} onClick={(e) => { e.stopPropagation(); setMenuPos(null); }} />
+                <div className="fixed bg-white dark:bg-gray-900 border-2 border-gray-200 dark:border-gray-700 rounded-2xl shadow-xl overflow-hidden min-w-[160px]"
+                  style={{ zIndex: 9999, top: menuPos.top, right: menuPos.right }}>
+                  {sample.status !== "cancelled" && (
+                    <>
+                      <button type="button" onClick={(e) => { e.stopPropagation(); setMenuPos(null); onChat(sample); }}
+                        className="w-full flex items-center gap-3 px-4 py-3 text-base font-semibold text-gray-700 dark:text-gray-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 transition-colors">
+                        <MessageSquare size={18} className="text-gray-400" /> Mensaje
+                        {unreadChat > 0 && <span className="ml-auto bg-red-500 text-white text-xs font-black px-2 py-0.5 rounded-full">{unreadChat}</span>}
+                      </button>
+                      <button type="button" onClick={(e) => { e.stopPropagation(); setMenuPos(null); onPin(sample.id); }}
+                        className="w-full flex items-center gap-3 px-4 py-3 text-base font-semibold text-gray-700 dark:text-gray-300 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 transition-colors border-t border-gray-100 dark:border-gray-800">
+                        <Pin size={18} className="text-gray-400" /> Fijar
+                      </button>
+                    </>
+                  )}
+                  {(sample.status === "rejected" || sample.status === "cancelled") && onDismiss && (
+                    <button type="button" onClick={(e) => { e.stopPropagation(); setMenuPos(null); onDismiss(sample.id); }}
+                      className="w-full flex items-center gap-3 px-4 py-3 text-base font-semibold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 transition-colors border-t border-gray-100 dark:border-gray-800">
+                      <Archive size={18} /> Archivar
+                    </button>
+                  )}
+                </div>
+              </>,
+              document.body
+            )}
+          </div>
+          {onRowClick && (
+            <button type="button" onClick={(e) => { e.stopPropagation(); onRowClick(sample); }}
+              className="flex items-center gap-1.5 px-4 py-2.5 rounded-xl font-bold text-sm text-indigo-600 dark:text-indigo-400 border-2 border-indigo-200 dark:border-indigo-800 hover:bg-indigo-50 dark:hover:bg-indigo-950/30 active:scale-95 transition-all min-h-[44px]">
+              Detalle <ChevronRight size={15} />
             </button>
           )}
         </div>
@@ -1060,10 +1096,13 @@ function SampleTableRow({ sample, isNew, onPin, onChat, unreadChat, stepNames, o
 }
 
 export default function PublicStatus() {
+  const { planta: plantaParam } = useParams();
+  const decodedPlanta = plantaParam ? decodeURIComponent(plantaParam) : "";
   const [samples, setSamples] = useState([]);
   const [loadingList, setLoadingList] = useState(true);
   const [statusFilter, setStatusFilter] = useState("all");
   const [plantaFilter, setPlantaFilter] = useState(() => {
+    if (decodedPlanta) return decodedPlanta;
     try { return localStorage.getItem("qc_planta_filter") || ""; }
     catch { return ""; }
   });
@@ -1081,11 +1120,56 @@ export default function PublicStatus() {
       try { localStorage.setItem("qc_dismissed_ids", JSON.stringify([...next])); } catch {}
       return next;
     });
+    // Guardar fecha de confirmación del operador
+    try {
+      const dates = JSON.parse(localStorage.getItem("qc_confirmed_at") || "{}");
+      dates[Number(id)] = new Date().toISOString();
+      localStorage.setItem("qc_confirmed_at", JSON.stringify(dates));
+    } catch {}
   }, []);
 
   const [showModal, setShowModal] = useState(false);
   const [newPhaseOrden, setNewPhaseOrden] = useState("");
   const [newSampleId, setNewSampleId] = useState(null);
+
+  const COLS_PUBLIC = [
+    { key: "reactor",  label: "Reactor" },
+    { key: "material", label: "Material" },
+    { key: "estado",   label: "Estado" },
+    { key: "turno",    label: "Turno" },
+    { key: "operador", label: "Operador" },
+    { key: "fase",     label: "Fase" },
+    { key: "steps",    label: "Pasos QC" },
+  ];
+  const storageKey = `qc_pub_hidden_cols_${decodedPlanta}`;
+  const [hiddenCols, setHiddenCols] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || "null");
+      if (Array.isArray(saved)) return new Set(saved);
+    } catch {}
+    return new Set();
+  });
+  const visibleCols = useMemo(
+    () => new Set(COLS_PUBLIC.map(c => c.key).filter(k => !hiddenCols.has(k))),
+    [hiddenCols]
+  );
+  const setVisibleCols = useCallback((updater) => {
+    setHiddenCols(prev => {
+      const allKeys = COLS_PUBLIC.map(c => c.key);
+      const prevVisible = new Set(allKeys.filter(k => !prev.has(k)));
+      const nextVisible = typeof updater === "function" ? updater(prevVisible) : updater;
+      const nextHidden = new Set(allKeys.filter(k => !nextVisible.has(k)));
+      try { localStorage.setItem(storageKey, JSON.stringify([...nextHidden])); } catch {}
+      return nextHidden;
+    });
+  }, [storageKey]);
+  const [showColMenu, setShowColMenu] = useState(false);
+  const colMenuRef = useRef(null);
+  useEffect(() => {
+    const h = (e) => { if (colMenuRef.current && !colMenuRef.current.contains(e.target)) setShowColMenu(false); };
+    document.addEventListener("mousedown", h);
+    return () => document.removeEventListener("mousedown", h);
+  }, []);
   const [page, setPage] = useState(1);
   const [pinnedIds, setPinnedIds] = useState(() => {
     try { return JSON.parse(localStorage.getItem("qc_pinned_ids_public") || "[]").map(Number); }
@@ -1098,12 +1182,23 @@ export default function PublicStatus() {
   const markChatRead = useCallback((id) => {
     setUnreadOperatorChat(prev => ({ ...prev, [id]: 0 }));
   }, []);
-  const { dark, toggle } = useTheme();
+  const { dark } = useTheme();
   const { toasts, addToast, removeToast } = useToast();
+
+  // Heartbeat de presencia: informa al servidor que esta planta está activa
+  useEffect(() => {
+    if (!decodedPlanta) return;
+    const ping = () => axios.post(`/api/presence/${encodeURIComponent(decodedPlanta)}`).catch(() => {});
+    ping(); // ping inmediato al entrar
+    const id = setInterval(ping, 30000); // cada 30s
+    return () => clearInterval(id);
+  }, [decodedPlanta]);
 
   const handleFilterChange = useCallback((filters) => {
     setStatusFilter(filters.status || "all");
-    setPlantaFilter(filters.planta || "");
+    if (!decodedPlanta) {
+      setPlantaFilter(filters.planta || "");
+    }
     setApiSearch(typeof filters.search === "string" ? filters.search : "");
     if (Object.prototype.hasOwnProperty.call(filters, "dateFrom")) {
       setDateFrom(typeof filters.dateFrom === "string" ? filters.dateFrom : "");
@@ -1111,7 +1206,7 @@ export default function PublicStatus() {
     if (Object.prototype.hasOwnProperty.call(filters, "dateTo")) {
       setDateTo(typeof filters.dateTo === "string" ? filters.dateTo : "");
     }
-  }, []);
+  }, [decodedPlanta]);
 
   const loadSamples = useCallback(async () => {
     setLoadingList(true);
@@ -1141,6 +1236,43 @@ export default function PublicStatus() {
   useEffect(() => {
     localStorage.setItem("qc_pinned_ids_public", JSON.stringify(pinnedIds));
   }, [pinnedIds]);
+
+  // Actualización en tiempo real — escucha cambios de estado y pasos sin recargar
+  useEffect(() => {
+    const socket = getSocket();
+
+    // Actualiza un sample dentro de grouped_samples también
+    const patchSample = (s, id, patch) => {
+      if (s.id === id) return { ...s, ...patch };
+      if (s.grouped_samples?.some(gs => gs.id === id)) {
+        return {
+          ...s,
+          ...(s.id === id ? patch : {}),
+          grouped_samples: s.grouped_samples.map(gs => gs.id === id ? { ...gs, ...patch } : gs),
+        };
+      }
+      return s;
+    };
+
+    // Solo status (cancel, completar)
+    const handleStatusChange = ({ id, status }) => {
+      setSamples(prev => prev.map(s => patchSample(s, id, { status })));
+      setDetailSample(prev => prev ? patchSample(prev, id, { status }) : prev);
+    };
+
+    // Status + pasos completos (step update, retry)
+    const handleStepsUpdated = ({ sampleId, status, steps }) => {
+      setSamples(prev => prev.map(s => patchSample(s, sampleId, { status, steps })));
+      setDetailSample(prev => prev ? patchSample(prev, sampleId, { status, steps }) : prev);
+    };
+
+    socket.on("sample-status-changed", handleStatusChange);
+    socket.on("sample-steps-updated", handleStepsUpdated);
+    return () => {
+      socket.off("sample-status-changed", handleStatusChange);
+      socket.off("sample-steps-updated", handleStepsUpdated);
+    };
+  }, []);
 
 
   const sorted = useMemo(() =>
@@ -1200,11 +1332,7 @@ export default function PublicStatus() {
       // Ocultar si el operador lo mandó manualmente al historial
       if (dismissedIds.has(Number(sample.id))) return false;
       const allPhases = sample.grouped_samples?.length ? sample.grouped_samples : [sample];
-      // Ocultar si todas las fases tienen pendiente expirado (>24h sin confirmar)
-      const allExpired = allPhases.every(s =>
-        s.approval_pending && isOlderThan24h(s.updated_at || s.created_at)
-      );
-      return !allExpired;
+      return true;
     })
   ), [groupedSamples, isOlderThan24h, dismissedIds]);
 
@@ -1260,53 +1388,102 @@ export default function PublicStatus() {
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-gray-950 flex flex-col">
       {/* Header */}
-      <header className="bg-white dark:bg-gray-900 border-b border-gray-200 dark:border-gray-800 sticky top-0 z-10 shadow-sm dark:shadow-none">
-        <div className="w-full px-4 h-14 flex items-center justify-between gap-4">
-          <div className="flex items-center gap-2.5 flex-shrink-0">
-            <div className="w-7 h-7 bg-indigo-600 rounded-lg flex items-center justify-center">
-              <FlaskConical size={14} className="text-white" />
-            </div>
-            <span className="font-bold text-gray-900 dark:text-white text-sm">QC Track</span>
-            <button onClick={() => setShowModal(true)}
-              className="flex items-center gap-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-semibold px-3 py-1.5 rounded-lg transition-all text-sm">
-              <Plus size={14} /> Nueva Muestra
-            </button>
-          </div>
+      <header className="bg-white dark:bg-gray-900 border-b-2 border-gray-200 dark:border-gray-800 sticky top-0 z-10 shadow-sm dark:shadow-none h-16">
+        <div className="w-full h-full px-4 flex items-center gap-4 relative">
 
-          <div className="flex-1 min-w-0 flex justify-center px-2">
-            <div className="w-full max-w-2xl flex items-center gap-2">
-              <Link
-                to="/publicstatus/history"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-xs font-medium text-gray-700 dark:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-800 transition-all flex-shrink-0"
-                title="Historial completo"
-              >
-                <History size={13} className="text-gray-400 dark:text-gray-500" />
-                <span>Historial</span>
-              </Link>
-              <div className="min-w-0 flex-1">
-              <SearchBar
-                placeholder="Buscar código, producto o lote..."
-                onFilterChange={handleFilterChange}
-                showStatusFilter
-                showPlantaFilter
-                persistFilters={true}
-              />
+          {/* ── Izquierda: logo + regresar ── */}
+          <div className="flex items-center gap-3 flex-shrink-0">
+            <Link
+              to="/ordenes"
+              className="flex items-center gap-2.5 group px-2 py-2 rounded-xl hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all min-h-[48px]"
+              title="Regresar al selector de plantas"
+            >
+              <img src="/LogoKao.png" alt="KAO" className="h-8 w-auto flex-shrink-0" />
+              <div className="hidden sm:flex items-center gap-1 px-3 py-2 rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm font-medium text-gray-600 dark:text-gray-300">
+                <ChevronLeft size={16} /> Regresar
               </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2 flex-shrink-0">
-            <button onClick={toggle}
-              className="p-1.5 rounded-lg text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-all">
-              {dark ? <Sun size={15} className="text-amber-400" /> : <Moon size={15} className="text-indigo-500" />}
-            </button>
-            <Link to="/login"
-              className="flex items-center gap-1.5 text-sm text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors"
-              title="Acceso analistas">
-              <LogIn size={14} />
-              <span className="hidden sm:inline">Acceso analistas</span>
             </Link>
           </div>
+
+          {/* ── Centro absoluto: nombre de planta ── */}
+          {decodedPlanta && (
+            <div className="absolute left-1/2 -translate-x-1/2 flex flex-col items-center pointer-events-none select-none">
+              <p className="text-[10px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-widest leading-none mb-0.5">Planta</p>
+              <p className="font-black text-gray-900 dark:text-white text-xl leading-none tracking-tight">{decodedPlanta}</p>
+            </div>
+          )}
+
+          {/* ── Centro: buscador ── */}
+          <div className="w-64 flex-none">
+            <SearchBar
+              placeholder="Buscar ticket u orden…"
+              onFilterChange={handleFilterChange}
+              showStatusFilter={true}
+              showPlantaFilter={false}
+              showDateFilter={true}
+              persistFilters={!decodedPlanta}
+            />
+          </div>
+
+          {/* ── Derecha: columnas + historial + nueva muestra ── */}
+          <div className="flex items-center gap-3 flex-shrink-0 ml-auto">
+
+            {/* Selector de columnas */}
+            <div ref={colMenuRef} className="relative">
+              <button
+                onClick={() => setShowColMenu(v => !v)}
+                className="flex items-center gap-2 px-4 py-3 rounded-xl border-2 border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 font-bold text-base text-gray-600 dark:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-800 active:scale-95 transition-all min-h-[48px]"
+                title="Mostrar/ocultar columnas"
+              >
+                <Columns3 size={18} className="text-gray-400 dark:text-gray-500" />
+                <span className="hidden sm:inline">Columnas</span>
+              </button>
+              {showColMenu && (
+                <div className="absolute right-0 top-full mt-2 w-52 bg-white dark:bg-gray-900 border-2 border-gray-200 dark:border-gray-700 rounded-2xl shadow-xl z-50 overflow-hidden py-1">
+                  {COLS_PUBLIC.map(col => (
+                    <label key={col.key} className="flex items-center gap-3 px-4 py-3.5 hover:bg-gray-50 dark:hover:bg-gray-800 cursor-pointer transition-colors min-h-[52px]">
+                      <input
+                        type="checkbox"
+                        checked={visibleCols.has(col.key)}
+                        onChange={() => setVisibleCols(prev => {
+                          const next = new Set(prev);
+                          next.has(col.key) ? next.delete(col.key) : next.add(col.key);
+                          return next;
+                        })}
+                        className="w-5 h-5 rounded accent-indigo-600 flex-shrink-0"
+                      />
+                      <span className="text-base font-medium text-gray-700 dark:text-gray-200">{col.label}</span>
+                    </label>
+                  ))}
+                  <div className="border-t border-gray-100 dark:border-gray-800 mt-1 pt-1 px-3 pb-2">
+                    <button
+                      onClick={() => setVisibleCols(new Set(COLS_PUBLIC.map(c => c.key)))}
+                      className="text-sm text-indigo-600 dark:text-indigo-400 font-semibold hover:underline py-1"
+                    >
+                      Restaurar todo
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <Link
+              to={`/ordenes/${encodeURIComponent(decodedPlanta)}/historial`}
+              className="flex items-center gap-2 px-4 py-3 rounded-xl border-2 border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 font-bold text-base text-gray-600 dark:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-800 active:scale-95 transition-all min-h-[48px]"
+              title="Historial completo"
+            >
+              <History size={18} className="text-gray-400 dark:text-gray-500" />
+              <span className="hidden sm:inline">Historial</span>
+            </Link>
+
+            <button
+              onClick={() => setShowModal(true)}
+              className="flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 active:scale-95 text-white font-black px-6 py-3 rounded-xl transition-all text-base min-h-[48px]"
+            >
+              <Plus size={20} /> Nueva Muestra
+            </button>
+          </div>
+
         </div>
       </header>
 
@@ -1316,9 +1493,9 @@ export default function PublicStatus() {
         {pinnedSamples.length > 0 && (
           <div className="mb-8">
             <div className="flex items-center gap-2 mb-3">
-              <Pin size={13} className="text-indigo-500 fill-indigo-500" />
-              <span className="text-sm font-semibold text-gray-700 dark:text-gray-300">Fijadas</span>
-              <span className="text-xs text-gray-400 dark:text-gray-600">({pinnedSamples.length})</span>
+              <Pin size={16} className="text-indigo-500 fill-indigo-500" />
+              <span className="text-lg font-bold text-gray-700 dark:text-gray-300">Muestras fijadas</span>
+              <span className="text-base text-gray-400 dark:text-gray-600">({pinnedSamples.length})</span>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3">
               {pinnedSamples.map(s => (
@@ -1342,19 +1519,28 @@ export default function PublicStatus() {
 
         {/* Loading skeleton */}
         {loadingList && (
-          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden animate-pulse">
-            <div className="h-10 bg-gray-50 dark:bg-gray-800 border-b border-gray-200 dark:border-gray-800" />
-            {[1, 2, 3, 4, 5].map(i => (
-              <div key={i} className="flex items-center gap-4 px-4 py-3 border-b border-gray-100 dark:border-gray-800 last:border-0">
-                <div className="h-4 w-24 bg-gray-200 dark:bg-gray-700 rounded" />
-                <div className="h-4 w-40 bg-gray-100 dark:bg-gray-800 rounded flex-1" />
-                <div className="h-4 w-20 bg-gray-100 dark:bg-gray-800 rounded" />
-                <div className="h-5 w-20 bg-gray-100 dark:bg-gray-800 rounded-full" />
-                <div className="flex gap-1">
-                  {[1,2,3].map(j => <div key={j} className="w-2.5 h-2.5 bg-gray-200 dark:bg-gray-700 rounded-full" />)}
+          <div className="space-y-4">
+            {[1, 2, 3].map(i => (
+              <div key={i} className="bg-white dark:bg-gray-900 border-2 border-gray-200 dark:border-gray-800 rounded-2xl overflow-hidden animate-pulse">
+                <div className="h-2 bg-gray-200 dark:bg-gray-700" />
+                <div className="p-5 space-y-4">
+                  <div className="flex justify-between">
+                    <div className="flex gap-4">
+                      <div className="h-9 w-16 bg-gray-200 dark:bg-gray-700 rounded-xl" />
+                      <div className="h-9 w-28 bg-gray-100 dark:bg-gray-800 rounded-xl" />
+                    </div>
+                    <div className="h-9 w-32 bg-gray-100 dark:bg-gray-800 rounded-full" />
+                  </div>
+                  <div className="h-7 w-48 bg-gray-200 dark:bg-gray-700 rounded" />
+                  <div className="flex gap-3">
+                    <div className="h-10 w-24 bg-gray-100 dark:bg-gray-800 rounded-xl" />
+                    <div className="h-10 w-32 bg-gray-100 dark:bg-gray-800 rounded-xl" />
+                    <div className="h-10 w-20 bg-gray-100 dark:bg-gray-800 rounded-xl" />
+                  </div>
+                  <div className="flex gap-3">
+                    {[1,2,3].map(j => <div key={j} className="w-14 h-14 bg-gray-200 dark:bg-gray-700 rounded-full" />)}
+                  </div>
                 </div>
-                <div className="h-4 w-24 bg-gray-100 dark:bg-gray-800 rounded" />
-                <div className="h-6 w-16 bg-gray-100 dark:bg-gray-800 rounded" />
               </div>
             ))}
           </div>
@@ -1362,44 +1548,43 @@ export default function PublicStatus() {
 
         {/* No results */}
         {!loadingList && visibleSamples.length === 0 && (
-          <div className="text-center py-16">
-            <AlertCircle size={32} className="mx-auto text-gray-300 dark:text-gray-700 mb-3" />
-            <p className="text-gray-500 dark:text-gray-400 font-medium">
-              {hasActiveListFilters ? "Sin resultados con los filtros o la búsqueda actuales" : "No hay muestras registradas"}
+          <div className="text-center py-20">
+            <AlertCircle size={52} className="mx-auto text-gray-300 dark:text-gray-700 mb-4" />
+            <p className="text-gray-600 dark:text-gray-400 font-bold text-2xl mb-2">
+              {hasActiveListFilters ? "Sin resultados" : "No hay muestras registradas"}
+            </p>
+            <p className="text-gray-400 dark:text-gray-600 text-lg">
+              {hasActiveListFilters ? "Intenta con otra búsqueda" : "Toca \"Nueva Muestra\" para registrar una"}
             </p>
           </div>
         )}
 
-        {/* Table */}
+        {/* Tabla */}
         {!loadingList && unpinned.length > 0 && (
-          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl overflow-hidden shadow-sm dark:shadow-none">
+          <>
+          <div className="bg-white dark:bg-gray-900 border-2 border-gray-200 dark:border-gray-700 rounded-2xl overflow-hidden shadow-sm">
             <div className="overflow-x-auto">
-              <table className="w-full text-left">
+              <table className="w-full">
                 <thead>
-                  <tr className="border-b border-gray-200 dark:border-gray-800">
-                    <th className="px-4 py-3 text-[11px] font-semibold text-indigo-400 dark:text-indigo-500 uppercase tracking-wider whitespace-nowrap">Ticket</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Orden</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Material</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider text-center">Turno</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Operador</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Analista</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">Estado</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider text-center whitespace-nowrap">Fase</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider text-center whitespace-nowrap">Intentos</th>
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Comentarios</th>
-                    {stepNames.map(name => (
-                      <th key={name} className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap text-center">{name}</th>
+                  <tr className="bg-gray-50 dark:bg-gray-800 border-b-2 border-gray-200 dark:border-gray-700">
+                    <th className="px-3 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Ticket</th>
+                    {visibleCols.has("reactor")  && <th className="px-3 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Reactor</th>}
+                    {visibleCols.has("material") && <th className="px-4 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Material</th>}
+                    {visibleCols.has("estado")   && <th className="px-3 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Estado</th>}
+                    {visibleCols.has("turno")    && <th className="px-3 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Turno</th>}
+                    {visibleCols.has("operador") && <th className="px-3 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Operador</th>}
+                    {visibleCols.has("fase")     && <th className="px-3 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Fase</th>}
+                    {visibleCols.has("steps") && stepNames.map(name => (
+                      <th key={name} className="px-4 py-3 text-center text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider whitespace-nowrap">{name}</th>
                     ))}
-                    <th className="px-4 py-3 text-[11px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider whitespace-nowrap">Registro</th>
-                    <th className="px-4 py-3"></th>
+                    <th className="px-3 py-3 text-left text-xs font-black text-gray-500 dark:text-gray-400 uppercase tracking-wider">Acciones</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {paginated.map((s, idx) => (
-                    <SampleTableRow
+                  {paginated.map((s) => (
+                    <SampleRow
                       key={s.id}
                       sample={s}
-                      rowIndex={unpinned.length - ((page - 1) * PAGE_SIZE + idx)}
                       isNew={s.id === newSampleId}
                       onPin={togglePin}
                       onChat={setChatSample}
@@ -1407,50 +1592,52 @@ export default function PublicStatus() {
                       stepNames={stepNames}
                       onRowClick={setDetailSample}
                       onDismiss={dismissSample}
+                      visibleCols={visibleCols}
                     />
                   ))}
                 </tbody>
               </table>
             </div>
-
-            {/* Pagination */}
-            {totalPages > 1 && (
-              <div className="flex items-center justify-between px-4 py-3 border-t border-gray-100 dark:border-gray-800">
-                <span className="text-xs text-gray-400 dark:text-gray-600">
-                  {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, unpinned.length)} de {unpinned.length}
-                </span>
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => setPage(p => Math.max(1, p - 1))}
-                    disabled={page === 1}
-                    className="px-2.5 py-1 text-xs rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
-                  >
-                    ←
-                  </button>
-                  {Array.from({ length: totalPages }, (_, i) => i + 1).map(n => (
-                    <button
-                      key={n}
-                      onClick={() => setPage(n)}
-                      className={`w-7 h-7 text-xs rounded-lg transition-all ${
-                        n === page
-                          ? "bg-indigo-600 text-white font-semibold"
-                          : "text-gray-500 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800"
-                      }`}
-                    >
-                      {n}
-                    </button>
-                  ))}
-                  <button
-                    onClick={() => setPage(p => Math.min(totalPages, p + 1))}
-                    disabled={page === totalPages}
-                    className="px-2.5 py-1 text-xs rounded-lg border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
-                  >
-                    →
-                  </button>
-                </div>
-              </div>
-            )}
           </div>
+
+          {/* Pagination */}
+          {totalPages > 1 && (
+            <div className="flex items-center justify-between pt-4">
+              <span className="text-base font-semibold text-gray-500 dark:text-gray-400">
+                Mostrando {(page - 1) * PAGE_SIZE + 1}–{Math.min(page * PAGE_SIZE, unpinned.length)} de {unpinned.length}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={() => setPage(p => Math.max(1, p - 1))}
+                  disabled={page === 1}
+                  className="px-5 py-3 text-base font-bold rounded-xl border-2 border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                >
+                  ← Anterior
+                </button>
+                {Array.from({ length: totalPages }, (_, i) => i + 1).map(n => (
+                  <button
+                    key={n}
+                    onClick={() => setPage(n)}
+                    className={`w-12 h-12 text-base font-bold rounded-xl transition-all ${
+                      n === page
+                        ? "bg-indigo-600 text-white shadow-md"
+                        : "text-gray-500 dark:text-gray-400 border-2 border-gray-200 dark:border-gray-700 hover:bg-gray-100 dark:hover:bg-gray-800"
+                    }`}
+                  >
+                    {n}
+                  </button>
+                ))}
+                <button
+                  onClick={() => setPage(p => Math.min(totalPages, p + 1))}
+                  disabled={page === totalPages}
+                  className="px-5 py-3 text-base font-bold rounded-xl border-2 border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                >
+                  Siguiente →
+                </button>
+              </div>
+            </div>
+          )}
+          </>
         )}
       </div>
 
@@ -1465,6 +1652,7 @@ export default function PublicStatus() {
           onClose={() => { setShowModal(false); setNewPhaseOrden(""); }}
           samples={samples}
           initialCodigoOrden={newPhaseOrden}
+          initialPlanta={decodedPlanta}
           onViewSample={(s) => { setShowModal(false); setNewPhaseOrden(""); setDetailSample(s); }}
           onCreated={(newSample) => {
             setShowModal(false);
@@ -1505,6 +1693,7 @@ export default function PublicStatus() {
               senderRole="operator"
               onClose={() => setChatSample(null)}
               onRead={markChatRead}
+              stepNotes={(chatSample.steps || []).filter(s => s.notes).map(s => ({ step_name: s.step_name, notes: s.notes, status: s.status }))}
             />
           </div>
         </>

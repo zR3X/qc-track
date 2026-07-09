@@ -5,11 +5,15 @@ const { authMiddleware } = require("../middleware/auth");
 const router = express.Router();
 
 // GET /api/ccr/plantas — unión de plantas en muestras (Registo_ccr) y catálogo (materiales)
-// para que el desplegable coincida con lo que filtra el listado de muestras.
+// Devuelve { planta, activas } con conteo de muestras activas (pendiente | en_proceso).
+// Si ?counts=1 no se envía, se mantiene compatibilidad y devuelve solo strings.
 router.get("/plantas", async (req, res) => {
   try {
+    const withCounts = req.query.counts === "1";
     const [rows] = await db.execute(`
-      SELECT DISTINCT x.planta AS planta
+      SELECT
+        x.planta                                           AS planta,
+        COALESCE(c.activas, 0)                             AS activas
       FROM (
         SELECT DISTINCT TRIM(rc.planta) AS planta
         FROM Registo_ccr rc
@@ -19,9 +23,22 @@ router.get("/plantas", async (req, res) => {
         FROM mfg.materiales
         WHERE \`PLANTA\` IS NOT NULL AND TRIM(\`PLANTA\`) <> ''
       ) AS x
+      LEFT JOIN (
+        SELECT TRIM(rc.planta)        AS planta,
+               COUNT(*)                AS activas
+        FROM muestras m
+        JOIN Registo_ccr rc ON rc.muestra_id = m.id
+        WHERE m.estado IN ('pendiente','en_proceso')
+          AND rc.planta IS NOT NULL AND TRIM(rc.planta) <> ''
+        GROUP BY TRIM(rc.planta)
+      ) AS c ON c.planta = x.planta
       ORDER BY x.planta
     `);
-    res.json(rows.map(r => r.planta).filter(Boolean));
+    if (withCounts) {
+      res.json(rows.map(r => ({ planta: r.planta, activas: Number(r.activas) || 0 })).filter(r => r.planta));
+    } else {
+      res.json(rows.map(r => r.planta).filter(Boolean));
+    }
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: "Error al obtener plantas" });
@@ -92,6 +109,9 @@ router.get("/empleados", async (req, res) => {
         \`APELLIDO\`           AS apellido
       FROM descripciones_1.master
       WHERE \`NUMERO DE EMPLEADO\` LIKE ?
+        AND (\`FECHA DE BAJA\` IS NULL
+             OR  \`FECHA DE BAJA\` = ''
+             OR  \`FECHA DE BAJA\` = '0000-00-00')
       ORDER BY \`NUMERO DE EMPLEADO\`
       LIMIT 8
     `, [`${q}%`]);
@@ -116,6 +136,9 @@ router.get("/empleado/:numero", async (req, res) => {
         \`APELLIDO\`           AS apellido
       FROM descripciones_1.master
       WHERE \`NUMERO DE EMPLEADO\` = ?
+        AND (\`FECHA DE BAJA\` IS NULL
+             OR  \`FECHA DE BAJA\` = ''
+             OR  \`FECHA DE BAJA\` = '0000-00-00')
       LIMIT 1
     `, [numero]);
     if (!rows.length) return res.status(404).json({ error: "Empleado no encontrado" });

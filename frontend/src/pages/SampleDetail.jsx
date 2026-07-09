@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
 import axios from "axios";
-import { ArrowLeft, User, Calendar, Save, X, Trash2, AlertTriangle, History, RotateCcw, Ban, CheckCircle2, ShieldCheck, XCircle, Globe } from "lucide-react";
+import { ArrowLeft, User, Calendar, Save, X, Trash2, AlertTriangle, History, RotateCcw, Ban, CheckCircle2, XCircle, Globe } from "lucide-react";
 import { fmtDateTime } from "../utils/date";
 import { useAuth } from "../context/AuthContext";
 import StepTracker from "../components/StepTracker";
@@ -176,8 +176,7 @@ export default function SampleDetail() {
   const [cancelling, setCancelling] = useState(false);
   const [analysts, setAnalysts] = useState([]);
   const [showApprovalPending, setShowApprovalPending] = useState(false);
-  const [showJefeConfirmModal, setShowJefeConfirmModal] = useState(false);
-  const [jefeConfirmLoading, setJefeConfirmLoading] = useState(false);
+  const [sending, setSending] = useState(false);
   const [phaseSamples, setPhaseSamples] = useState([]);
   const [selectedPhaseId, setSelectedPhaseId] = useState(null);
 
@@ -225,16 +224,7 @@ export default function SampleDetail() {
     return () => { setNavCenter(null); setNavActions(null); };
   }, [setNavCenter, setNavActions]);
 
-  useEffect(() => {
-    if (!sample || user?.role !== "jefe_turno" || !sample.approval_pending) return;
-    const t = setTimeout(() => setShowJefeConfirmModal(true), 500);
-    return () => clearTimeout(t);
-  }, [sample?.id, sample?.approval_pending, user?.role]);
 
-  const analystRejectionPending = useMemo(
-    () => (sample?.steps || []).some(st => st.status === "failed"),
-    [sample]
-  );
 
   const processPhases = useMemo(
     () => (sample?.steps || []).filter(s => s.step_name !== "Toma de muestra"),
@@ -264,29 +254,6 @@ export default function SampleDetail() {
     [orderedPhases, selectedPhaseId]
   );
 
-  const handleConfirmarResultadoTurno = async () => {
-    setJefeConfirmLoading(true);
-    try {
-      await axios.post(`/api/samples/${id}/confirmar-resultado-turno`);
-      setShowJefeConfirmModal(false);
-      await fetchSample();
-      await fetchPhaseSamples();
-    } catch (e) {
-      window.alert(e.response?.data?.error || "No se pudo confirmar el resultado");
-    } finally { setJefeConfirmLoading(false); }
-  };
-
-  const handleVetoRechazarMuestra = async () => {
-    setJefeConfirmLoading(true);
-    try {
-      await axios.post(`/api/samples/${id}/reject`);
-      setShowJefeConfirmModal(false);
-      await fetchSample();
-      await fetchPhaseSamples();
-    } catch (e) {
-      window.alert(e.response?.data?.error || "No se pudo registrar el rechazo");
-    } finally { setJefeConfirmLoading(false); }
-  };
 
   const handleUpdateStep = async (stepId, status, notes, analystId = null, resultadoPorcentaje = null) => {
     const updatedStep = sample.steps.find(s => s.id === stepId);
@@ -298,9 +265,21 @@ export default function SampleDetail() {
     }
     const res = await axios.put(`/api/samples/${id}/steps/${stepId}`, { status, notes, resultado_porcentaje: resultadoPorcentaje });
     if (analystId) await axios.put(`/api/samples/${id}`, { assigned_to: analystId });
-    if (res.data?.approvalPending) setShowApprovalPending(true);
+    if (res.data?.resultadoEnviado) setShowApprovalPending(true);
     await fetchSample();
     await fetchPhaseSamples();
+  };
+
+  const handleEnviarResultado = async () => {
+    setSending(true);
+    try {
+      await axios.post(`/api/samples/${id}/completar`);
+      await fetchSample();
+      await fetchPhaseSamples();
+      setShowApprovalPending(true);
+    } catch (e) {
+      window.alert(e.response?.data?.error || "No se pudo completar la muestra");
+    } finally { setSending(false); }
   };
 
   const handleDelete = async () => {
@@ -387,24 +366,6 @@ export default function SampleDetail() {
           </div>
         </div>
 
-        {/* ── Banner de jefe de turno ── */}
-        {user?.role === "jefe_turno" && sample.approval_pending && (
-          <div className="rounded-xl border border-amber-300 dark:border-amber-700/60 bg-amber-50 dark:bg-amber-950/30 px-4 py-3 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="w-8 h-8 rounded-full bg-amber-200 dark:bg-amber-900/50 flex items-center justify-center flex-shrink-0">
-                <ShieldCheck size={15} className="text-amber-800 dark:text-amber-200" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-amber-900 dark:text-amber-100">Confirmación requerida</p>
-                <p className="text-[11px] text-amber-800/80 dark:text-amber-300/80 truncate">El analista cerró esta muestra</p>
-              </div>
-            </div>
-            <button type="button" onClick={() => setShowJefeConfirmModal(true)}
-              className="flex-shrink-0 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold shadow-sm transition-all">
-              Confirmar
-            </button>
-          </div>
-        )}
 
         {/* ── Header card ── */}
         <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl overflow-hidden shadow-sm dark:shadow-none">
@@ -554,11 +515,33 @@ export default function SampleDetail() {
                 setSelectedStep({ ...step, originalStatus: step.status, newStatus: status });
               }}
               readOnly={
-                selectedPhase?.id !== sample.id ||
-                user?.role === "jefe_turno" ||
-                (!!sample.approval_pending && user?.role !== "admin")
+                selectedPhase?.id !== sample.id
               }
             />
+
+            {/* Botón Enviar resultado */}
+            {(() => {
+              const visibleSteps = (sample?.steps || []).filter(s => s.step_name !== "Toma de muestra");
+              const allPassed = visibleSteps.length > 0 && visibleSteps.every(s => s.status === "passed" || s.status === "skipped");
+              const canSend = allPassed && sample.status !== "completed" && sample.status !== "cancelled" && selectedPhase?.id === sample.id;
+              if (!canSend) return null;
+              return (
+                <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800">
+                  <button
+                    type="button"
+                    onClick={handleEnviarResultado}
+                    disabled={sending}
+                    className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-sm"
+                  >
+                    {sending
+                      ? <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                      : <CheckCircle2 size={16} />
+                    }
+                    Enviar resultado
+                  </button>
+                </div>
+              );
+            })()}
           </div>
         </div>
 
@@ -586,70 +569,35 @@ export default function SampleDetail() {
         />
       )}
 
-      {/* Jefe: confirmar resultado */}
-      {showJefeConfirmModal && user?.role === "jefe_turno" && sample.approval_pending && (
-        <div className="fixed inset-0 bg-black/50 dark:bg-black/75 backdrop-blur-sm z-[60] flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-2xl w-full max-w-md shadow-2xl overflow-hidden">
-            <div className={`h-1 w-full bg-gradient-to-r ${analystRejectionPending ? "from-red-500 to-red-600" : "from-emerald-500 to-emerald-600"}`} />
-            <div className="p-6">
-              <div className="flex items-start gap-3 mb-5">
-                <div className={`w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0 ${analystRejectionPending ? "bg-red-100 dark:bg-red-950" : "bg-emerald-100 dark:bg-emerald-950"}`}>
-                  <ShieldCheck size={18} className={analystRejectionPending ? "text-red-500 dark:text-red-400" : "text-emerald-600 dark:text-emerald-400"} />
-                </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="font-bold text-gray-900 dark:text-white">Confirmar resultado del analista</h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400 font-mono mt-0.5 truncate">{sample.codigo_orden || sample.code}</p>
-                </div>
-                <button type="button" onClick={() => setShowJefeConfirmModal(false)} className="w-8 h-8 flex items-center justify-center rounded-lg text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors flex-shrink-0">
-                  <X size={15} />
-                </button>
-              </div>
 
-              <div className={`rounded-xl border px-4 py-3 mb-5 text-sm leading-relaxed ${
-                analystRejectionPending
-                  ? "bg-red-50 dark:bg-red-950/25 border-red-200 dark:border-red-900/50 text-red-900 dark:text-red-100"
-                  : "bg-emerald-50 dark:bg-emerald-950/25 border-emerald-200 dark:border-emerald-900/50 text-emerald-900 dark:text-emerald-100"
-              }`}>
-                {analystRejectionPending ? (
-                  <>El analista registró <strong>no conformidad</strong>. Confirme para cerrar la muestra como <strong>rechazada</strong>.</>
-                ) : (
-                  <>El analista registró <strong>conformidad</strong>. Confirme para cerrar como <strong>completada</strong>.</>
-                )}
-              </div>
-
-              <button type="button" onClick={handleConfirmarResultadoTurno} disabled={jefeConfirmLoading}
-                className={`w-full py-2.5 rounded-xl text-sm font-bold text-white transition-all flex items-center justify-center gap-2 disabled:opacity-50 ${
-                  analystRejectionPending ? "bg-red-600 hover:bg-red-500" : "bg-emerald-600 hover:bg-emerald-500"
-                }`}>
-                {jefeConfirmLoading ? <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <CheckCircle2 size={15} />}
-                {analystRejectionPending ? "Confirmar no conformidad" : "Confirmar conformidad"}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Approval pending */}
+      {/* Resultado enviado */}
       {showApprovalPending && (
-        <div className="fixed inset-0 bg-black/50 dark:bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white dark:bg-gray-900 border border-indigo-200 dark:border-indigo-800/50 rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden">
-            <div className="h-1 w-full bg-gradient-to-r from-indigo-500 to-indigo-600" />
-            <div className="p-6">
-              <div className="flex items-center gap-3 mb-4">
-                <div className="w-10 h-10 bg-indigo-100 dark:bg-indigo-950 rounded-xl flex items-center justify-center">
-                  <CheckCircle2 size={18} className="text-indigo-500 dark:text-indigo-400" />
-                </div>
-                <div>
-                  <h3 className="font-bold text-gray-900 dark:text-white">Pendiente de aprobación</h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Esperando visto bueno del jefe de turno</p>
+        <div className="fixed inset-0 bg-black/60 dark:bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-gray-900 border border-emerald-200 dark:border-emerald-800/50 rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden">
+            <div className="h-1.5 w-full bg-gradient-to-r from-emerald-400 to-emerald-600" />
+            <div className="p-6 text-center">
+              {/* Icono grande */}
+              <div className="flex justify-center mb-4">
+                <div className="w-16 h-16 bg-emerald-100 dark:bg-emerald-950/60 rounded-full flex items-center justify-center">
+                  <CheckCircle2 size={32} className="text-emerald-600 dark:text-emerald-400" />
                 </div>
               </div>
-              <p className="text-sm text-gray-600 dark:text-gray-300 mb-5 leading-relaxed">
-                La muestra <span className="font-mono font-bold text-gray-900 dark:text-white">{sample.codigo_orden || sample.code}</span> está esperando que el <strong className="text-gray-800 dark:text-gray-200">Jefe de Turno</strong> confirme el resultado para cerrar el ticket.
-              </p>
+              {/* Título */}
+              <h3 className="text-xl font-bold text-gray-900 dark:text-white mb-1">Resultado enviado</h3>
+              <p className="text-xs font-mono text-gray-400 dark:text-gray-500 mb-4">{sample.codigo_orden || sample.code}</p>
+              {/* Info */}
+              <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/40 rounded-xl px-4 py-3 mb-5 text-left space-y-1">
+                {sample.nombre_material || sample.product_name ? (
+                  <p className="text-sm text-gray-700 dark:text-gray-200 font-semibold">{sample.nombre_material || sample.product_name}</p>
+                ) : null}
+                {sample.grupo_turno && (
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Turno <span className="font-bold text-emerald-600 dark:text-emerald-400">{sample.grupo_turno}</span></p>
+                )}
+                <p className="text-xs text-emerald-700 dark:text-emerald-300 font-medium mt-1">✓ Muestra cerrada y registrada</p>
+              </div>
               <button onClick={() => { setShowApprovalPending(false); navigate("/dashboard"); }}
-                className="w-full bg-indigo-600 hover:bg-indigo-500 text-white py-2.5 rounded-xl text-sm font-bold transition-all">
-                Entendido
+                className="w-full bg-emerald-600 hover:bg-emerald-500 text-white py-2.5 rounded-xl text-sm font-bold transition-all">
+                Volver al dashboard
               </button>
             </div>
           </div>

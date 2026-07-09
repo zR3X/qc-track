@@ -5,7 +5,7 @@ const { authMiddleware } = require("../middleware/auth");
 const router = express.Router();
 
 function toApiUser(u) {
-  const roleMap = { analista: "analyst", jefe_turno: "jefe_turno", admin: "admin" };
+  const roleMap = { analista: "analyst", admin: "admin" };
   return {
     id:         u.id,
     username:   u.usuario,
@@ -44,13 +44,13 @@ router.post("/", authMiddleware(["admin"]), async (req, res) => {
     const { username, password, role, name } = req.body;
     if (!username || !password || !role || !name)
       return res.status(400).json({ error: "Todos los campos son requeridos" });
-    if (!["admin", "analyst", "jefe_turno"].includes(role))
+    if (!["admin", "analyst"].includes(role))
       return res.status(400).json({ error: "Rol inválido" });
 
     const [existing] = await db.execute("SELECT id FROM usuarios WHERE usuario=?", [username]);
     if (existing.length > 0) return res.status(409).json({ error: "El usuario ya existe" });
 
-    const rolDB = role === "analyst" ? "analista" : role === "jefe_turno" ? "jefe_turno" : "admin";
+    const rolDB = role === "analyst" ? "analista" : "admin";
     const [result] = await db.execute(
       "INSERT INTO usuarios (usuario, contrasena, rol, nombre) VALUES (?,?,?,?)",
       [username, password, rolDB, name]
@@ -82,7 +82,7 @@ router.put("/:id", authMiddleware(["admin"]), async (req, res) => {
     if (password) {
       await db.execute("UPDATE usuarios SET contrasena=? WHERE id=?", [password, req.params.id]);
     }
-    const rolDB = role === "analyst" ? "analista" : role === "jefe_turno" ? "jefe_turno" : role === "admin" ? "admin" : null;
+    const rolDB = role === "analyst" ? "analista" : role === "admin" ? "admin" : null;
     await db.execute(
       "UPDATE usuarios SET nombre=COALESCE(?,nombre), usuario=COALESCE(?,usuario), rol=COALESCE(?,rol), activo=COALESCE(?,activo) WHERE id=?",
       [name ?? null, username ?? null, rolDB ?? null, active ?? null, req.params.id]
