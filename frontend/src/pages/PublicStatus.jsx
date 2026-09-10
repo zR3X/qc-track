@@ -6,7 +6,7 @@ import {
   FlaskConical, AlertCircle,
   X, Plus, Pin, MessageSquare,
   Check, Clock, Loader, SkipForward, User, History, ChevronDown,
-  CheckCircle2, XCircle, Archive, ChevronLeft, ChevronRight, Factory, MoreVertical, Columns3,
+  CheckCircle2, XCircle, Archive, ChevronLeft, ChevronRight, Factory, MoreVertical, Columns3, RefreshCw,
 } from "lucide-react";
 import SearchBar from "../components/SearchBar";
 import { getSocket } from "../lib/socket";
@@ -86,6 +86,7 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
   const [loadingEmp, setLoadingEmp] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [ordenSellada, setOrdenSellada] = useState(null); // { planta, fecha } | null
 
   const set = (key, val) => setForm(f => ({ ...f, [key]: val }));
 
@@ -97,10 +98,38 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
     return matches.reduce((a, b) => ((a.attempt || 1) >= (b.attempt || 1) ? a : b));
   }, [form.codigo_orden, samples]);
 
-  // Nueva fase: la orden más reciente está completada
-  const esNuevaFase = ordenDuplicada?.status === "completed";
-  // Orden bloqueante: existe una fase activa que aún no fue completada
-  const ordenBloqueada = !!ordenDuplicada && !esNuevaFase;
+  // Fallback local: Terminar ya pone confirmado_operador=1 (funciona aunque /api/ordenes aún no esté en prod)
+  const ordenTerminadaLocal = useMemo(() => {
+    if (!form.codigo_orden || form.codigo_orden.length < 3) return null;
+    const hit = samples.find(s =>
+      String(s.codigo_orden) === String(form.codigo_orden) && s.confirmado_operador
+    );
+    if (!hit) return null;
+    return { planta: hit.planta || "", fecha: hit.confirmado_en || null };
+  }, [form.codigo_orden, samples]);
+
+  const ordenCerrada = ordenSellada || ordenTerminadaLocal;
+
+  // Nueva fase: completada y NO terminada con Terminar
+  const esNuevaFase = !ordenCerrada && ordenDuplicada?.status === "completed";
+  // Orden fijada al abrir desde Continuar (o al detectar nueva fase) — no se puede cambiar
+  const ordenFija = Boolean(initialCodigoOrden) || esNuevaFase;
+  // Orden bloqueante: fase activa, o ya terminada
+  const ordenBloqueada = !!ordenCerrada || (!!ordenDuplicada && !esNuevaFase);
+
+  // Verificar sellado en backend (cuando el endpoint ya esté desplegado)
+  useEffect(() => {
+    setOrdenSellada(null);
+    if (!form.codigo_orden || form.codigo_orden.length !== 8) return;
+    let cancelled = false;
+    axios.get(`/api/ordenes/verificar/${form.codigo_orden}`)
+      .then(r => {
+        if (cancelled) return;
+        if (r.data?.sellada) setOrdenSellada({ planta: r.data.planta, fecha: r.data.fecha });
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [form.codigo_orden]);
 
   // Auto-rellenar campos desde la muestra completada al detectar nueva fase
   useEffect(() => {
@@ -244,12 +273,17 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
                 Muestra registrada · Tu ticket es
               </p>
               <p className="font-mono font-black text-6xl text-indigo-600 dark:text-indigo-400 leading-none mb-3">
-                #{createdSample.id}
+                #{createdSample.ticket || createdSample.id}
               </p>
               <p className="text-sm font-mono text-gray-500 dark:text-gray-400">{createdSample.codigo_orden || createdSample.code}</p>
               {(createdSample.nombre_material || createdSample.product_name) && (
                 <p className="text-sm font-semibold text-gray-700 dark:text-gray-300 mt-1">
                   {createdSample.nombre_material || createdSample.product_name}
+                </p>
+              )}
+              {Number(createdSample.fase) > 1 && (
+                <p className="mt-2 inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-bold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800">
+                  Fase {createdSample.fase} · mismo ticket
                 </p>
               )}
             </div>
@@ -283,7 +317,9 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
       <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-2xl w-full max-w-lg p-6 animate-slide-up shadow-2xl" onClick={e => e.stopPropagation()}>
 
         <div className="flex items-center justify-between mb-4">
-          <h3 className="text-lg font-bold text-gray-900 dark:text-white">Nueva Muestra</h3>
+          <h3 className="text-lg font-bold text-gray-900 dark:text-white">
+            {esNuevaFase ? <span className="px-3 py-1 rounded-lg bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400 text-lg font-black uppercase tracking-wide">Nueva Fase</span> : "Nueva Muestra"}
+          </h3>
           <button onClick={onClose} className="w-11 h-11 flex items-center justify-center rounded-xl text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all"><X size={20} /></button>
         </div>
 
@@ -312,27 +348,47 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
                 <div>
                   <label className={LABEL_CLS}>Código de Orden (8 dígitos)</label>
                   <input value={form.codigo_orden}
+                    readOnly={ordenFija}
                     onChange={e => {
+                      if (ordenFija) return;
                       const val = e.target.value.replace(/\D/g, "").slice(0, 8);
                       if (val.length === 0 || val.startsWith("3")) set("codigo_orden", val);
                     }}
                     placeholder="3XXXXXXX" maxLength={8}
                     className={`${INPUT_CLS} ${
+                      ordenFija
+                        ? "bg-gray-100 dark:bg-gray-800/80 text-gray-600 dark:text-gray-300 cursor-not-allowed"
+                        : ordenCerrada ? "border-red-400 dark:border-red-500 ring-2 ring-red-400/20" :
                       ordenDuplicada ? "border-amber-400 dark:border-amber-500 ring-2 ring-amber-400/20" :
                       form.codigo_orden && (form.codigo_orden.length !== 8 || !form.codigo_orden.startsWith("3"))
                         ? "border-red-400 dark:border-red-500 ring-2 ring-red-400/20" : ""
                     }`}
                   />
-                  {form.codigo_orden && !form.codigo_orden.startsWith("3") && (
+                  {ordenFija && (
+                    <p className="text-xs text-indigo-600 dark:text-indigo-400 mt-1 font-medium">
+                      Orden fija — nueva fase de esta misma orden
+                    </p>
+                  )}
+                  {!ordenFija && form.codigo_orden && !form.codigo_orden.startsWith("3") && (
                     <p className="text-xs text-red-500 dark:text-red-400 mt-1 font-medium">El código debe empezar con 3</p>
                   )}
-                  {form.codigo_orden && form.codigo_orden.startsWith("3") && form.codigo_orden.length < 8 && (
+                  {!ordenFija && form.codigo_orden && form.codigo_orden.startsWith("3") && form.codigo_orden.length < 8 && (
                     <p className="text-xs text-gray-400 dark:text-gray-500 mt-1 font-medium">Te faltan {8 - form.codigo_orden.length} dígitos</p>
                   )}
                 </div>
               </div>
 
-              {ordenDuplicada && (
+              {ordenCerrada ? (
+                <div className="rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-300 dark:border-red-700/60 px-4 py-3">
+                  <p className="text-xs font-bold text-red-700 dark:text-red-400 mb-0.5">
+                    Orden terminada — no se puede volver a registrar
+                  </p>
+                  <p className="text-[11px] text-red-600/80 dark:text-red-400/70">
+                    El número {form.codigo_orden} ya fue cerrado con Terminar
+                    {ordenCerrada.planta ? ` (${ordenCerrada.planta})` : ""} y no admite más fases ni registros.
+                  </p>
+                </div>
+              ) : ordenDuplicada && (
                 esNuevaFase ? (
                   <div className="rounded-xl bg-indigo-50 dark:bg-indigo-950/30 border border-indigo-200 dark:border-indigo-800/50 px-4 py-3">
                     <div className="flex items-center justify-between gap-2 mb-2">
@@ -428,13 +484,13 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
                   <div className="border border-blue-200 dark:border-blue-800/60 bg-blue-50 dark:bg-blue-950/30 rounded-xl px-3 py-2.5 flex items-start gap-2">
                     <AlertCircle size={14} className="flex-shrink-0 mt-0.5 text-blue-500" />
                     <p className="text-xs text-blue-700 dark:text-blue-400 leading-relaxed">
-                      Indica qué fase o aspecto debe revisarse en esta nueva muestra. Este campo es <strong>obligatorio</strong>.
+                      Indica qué quieres que se analice en esta muestra. Este campo es <strong>obligatorio</strong>.
                     </p>
                   </div>
                   {/* Comentario obligatorio */}
                   <div>
                     <label className={LABEL_CLS}>
-                      Descripción de la fase a revisar <span className="text-red-500">*</span>
+                      ¿Qué quieres que se analice? <span className="text-red-500">*</span>
                       {esNuevaFase && ordenDuplicada && (
                         <span className="ml-2 text-base font-black text-indigo-600 dark:text-indigo-400">
                           — Fase {(ordenDuplicada.fase || 1) + 1}
@@ -545,10 +601,10 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
                     </div>
                   </div>
                   <div>
-                    <label className={LABEL_CLS}>Comentarios</label>
+                    <label className={LABEL_CLS}>¿Qué quieres que se analice? <span className="text-red-500">*</span></label>
                     <textarea value={form.comentarios} onChange={e => set("comentarios", e.target.value)}
-                      placeholder="Observaciones opcionales..." rows={2}
-                      className={`${INPUT_CLS} resize-none`}
+                      placeholder="Ej: Revisar viscosidad, color, lote observado en línea 3..." rows={3}
+                      className={`${INPUT_CLS} resize-none ${!form.comentarios.trim() ? "border-blue-400 dark:border-blue-500 ring-2 ring-blue-400/20" : "border-green-400 dark:border-green-600"}`}
                     />
                   </div>
                 </>
@@ -573,7 +629,7 @@ function NewSampleModal({ onClose, onCreated, samples = [], onViewSample, initia
               Siguiente →
             </button>
           ) : (
-            <button type="button" onClick={handleSubmit} disabled={loading || ordenBloqueada || (esNuevaFase && !form.comentarios.trim())}
+            <button type="button" onClick={handleSubmit} disabled={loading || ordenBloqueada || !form.comentarios.trim()}
               className="flex-1 bg-green-600 hover:bg-green-500 disabled:opacity-50 text-white py-3 rounded-xl text-base font-bold transition-all shadow-md shadow-green-500/30 flex items-center justify-center gap-2">
               {loading ? <span className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : null}
               {esNuevaFase ? "Registrar nueva fase" : "Crear Muestra"}
@@ -677,7 +733,6 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
 
   const [selectedPhaseIndex, setSelectedPhaseIndex] = useState(Math.max(0, phaseSamples.length - 1));
   const [showOrden, setShowOrden] = useState(false);
-  const [showPersonal, setShowPersonal] = useState(false);
 
   useEffect(() => {
     setSelectedPhaseIndex(Math.max(0, phaseSamples.length - 1));
@@ -713,63 +768,106 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
         <div className="bg-white dark:bg-gray-900 rounded-2xl flex-1 shadow-2xl flex flex-col min-w-0 overflow-hidden">
 
           {/* Thick status stripe */}
-          <div className={`h-2 flex-shrink-0 ${statusMeta.bar}`} />
+          <div className={`h-1.5 flex-shrink-0 ${statusMeta.bar}`} />
 
           {/* ── Header ── */}
-          <div className="px-6 pt-6 pb-5 flex-shrink-0">
-            {/* Row 1: ticket id + status + close */}
-            <div className="flex items-center justify-between gap-2 mb-4">
-              <div className="flex items-center gap-2.5">
-                <span className="text-xs font-mono font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest select-none">Ticket</span>
-                <span className="font-mono font-black text-indigo-600 dark:text-indigo-400 text-xl">#{sample.id}</span>
-                {sample.attempt > 1 && (
-                  <span className="text-sm bg-orange-100 dark:bg-orange-900/40 text-orange-600 dark:text-orange-300 border border-orange-200 dark:border-orange-700 px-2.5 py-1 rounded-full font-bold">
-                    Intento {sample.attempt}
+          <div className="px-5 sm:px-6 pt-5 pb-4 flex-shrink-0">
+            {/* Fila: ticket · orden/material · estado + cerrar */}
+            <div className="flex items-start gap-3 sm:gap-4">
+              <p className="font-mono font-black text-3xl sm:text-4xl text-indigo-600 dark:text-indigo-400 tracking-tight leading-none flex-shrink-0 select-none pt-0.5">
+                #{sample.ticket || sample.id}
+              </p>
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono text-sm sm:text-base font-bold text-gray-800 dark:text-gray-200 tracking-tight truncate">
+                    {sample.codigo_orden || sample.code}
                   </span>
+                  {sample.attempt > 1 && (
+                    <span className="text-[10px] bg-orange-50 dark:bg-orange-900/40 text-orange-600 dark:text-orange-300 border border-orange-200 dark:border-orange-700 px-2 py-0.5 rounded-md font-bold">
+                      Intento {sample.attempt}
+                    </span>
+                  )}
+                  {Number(selectedPhaseSample.fase) > 1 && (
+                    <span className="text-[10px] bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 px-2 py-0.5 rounded-md font-bold">
+                      Fase {selectedPhaseSample.fase}
+                    </span>
+                  )}
+                </div>
+                <p className="text-base sm:text-lg font-black text-gray-900 dark:text-white leading-snug tracking-tight truncate mt-0.5">
+                  {sample.nombre_material || sample.product_name}
+                </p>
+                {sample.codigo_material && (
+                  <p className="text-xs font-mono text-gray-400 dark:text-gray-500 mt-0.5">
+                    {sample.codigo_material}
+                  </p>
                 )}
               </div>
+
               <div className="flex items-center gap-2 flex-shrink-0">
-                <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-sm font-bold border ${statusMeta.badge}`}>
-                  <StatusIcon size={13} className={sample.status === "in_progress" ? "animate-spin" : ""} />
+                <span className={`hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border ${statusMeta.badge}`}>
+                  <StatusIcon size={12} className={sample.status === "in_progress" ? "animate-spin" : ""} />
                   {statusMeta.label}
                 </span>
-                <button onClick={onClose} className="w-11 h-11 flex items-center justify-center rounded-xl text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all flex-shrink-0">
-                  <X size={20} />
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="w-11 h-11 flex items-center justify-center rounded-xl border border-gray-200 dark:border-gray-700 text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-50 dark:hover:bg-gray-800 active:scale-95 transition-all touch-manipulation"
+                  aria-label="Cerrar"
+                >
+                  <X size={18} />
                 </button>
               </div>
             </div>
 
-            {/* Row 2: orden (hero) */}
-            <p className="font-black text-4xl text-gray-900 dark:text-white font-mono tracking-tight leading-none mb-4">
-              {sample.codigo_orden || sample.code}
-            </p>
-
-            {/* Row 3: material */}
-            <div className="flex items-center gap-2.5 mb-2.5">
-              {sample.codigo_material && (
-                <span className="text-sm font-mono font-bold text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 px-2.5 py-1 rounded flex-shrink-0">
-                  {sample.codigo_material}
-                </span>
-              )}
-              <p className="text-base font-bold text-gray-800 dark:text-gray-100 leading-snug truncate">
-                {sample.nombre_material || sample.product_name}
-              </p>
+            {/* Status badge mobile */}
+            <div className="sm:hidden mt-3">
+              <span className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border ${statusMeta.badge}`}>
+                <StatusIcon size={12} className={sample.status === "in_progress" ? "animate-spin" : ""} />
+                {statusMeta.label}
+              </span>
             </div>
 
-            {/* Row 4: reactor */}
-            {(sample.nombre_reactor || sample.codigo_reactor) && (() => {
-              const reactorDisplay = sample.nombre_reactor?.match(/\(([^)]+)\)/)?.[1] || sample.codigo_reactor;
-              return (
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest flex-shrink-0">Reactor</span>
-                  <span className="text-sm font-mono font-semibold text-gray-600 dark:text-gray-300">{reactorDisplay}</span>
-                </div>
-              );
-            })()}
+            {/* Meta row */}
+            <div className="mt-4 pt-3 border-t border-indigo-100 dark:border-indigo-900/40 flex flex-wrap items-center gap-x-0 gap-y-1.5 text-[11px]">
+              {[
+                (sample.nombre_reactor || sample.codigo_reactor) && {
+                  key: "reactor",
+                  node: (
+                    <span className="text-gray-500 dark:text-gray-400">
+                      <span className="font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mr-1">Reactor</span>
+                      {sample.nombre_reactor?.match(/\(([^)]+)\)/)?.[1] || sample.codigo_reactor || sample.nombre_reactor}
+                    </span>
+                  ),
+                },
+                sample.grupo_turno && {
+                  key: "turno",
+                  node: (
+                    <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                      Turno {sample.grupo_turno}
+                    </span>
+                  ),
+                },
+                operador && {
+                  key: "operador",
+                  node: (
+                    <span className="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
+                      <User size={11} className="flex-shrink-0" />
+                      {operador}
+                    </span>
+                  ),
+                },
+              ].filter(Boolean).map((item, i) => (
+                <span key={item.key} className="inline-flex items-center">
+                  {i > 0 && <span className="mx-2.5 text-gray-300 dark:text-gray-600 select-none" aria-hidden>·</span>}
+                  {item.node}
+                </span>
+              ))}
+            </div>
 
-            {/* Phase tabs — only when multiple phases */}
+            {/* Phase tabs */}
             {phaseSamples.length > 1 && (
-              <div className="flex gap-1.5 mt-4 flex-wrap">
+              <div className="flex gap-2 mt-4 flex-wrap">
                 {phaseSamples.map((phaseSample, idx) => {
                   const status = getPhaseWizardStatus(phaseSample, idx, phaseSamples.length);
                   const cfg = STEP_DOT_CFG[status] || STEP_DOT_CFG.pending;
@@ -780,10 +878,10 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
                       type="button"
                       key={phaseSample.id}
                       onClick={() => setSelectedPhaseIndex(idx)}
-                      className={`flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-sm font-semibold active:scale-95 transition-all border min-h-[44px] ${
+                      className={`flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold active:scale-95 transition-all border min-h-[40px] touch-manipulation ${
                         isSelected
                           ? "border-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400"
-                          : "border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:border-gray-300 dark:hover:border-gray-600"
+                          : "border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:border-indigo-300 dark:hover:border-indigo-600"
                       }`}
                     >
                       <div className={`w-4 h-4 rounded-full flex items-center justify-center ${cfg.bg}`}>
@@ -797,85 +895,73 @@ function SampleRowModal({ sample, onClose, onPin, unreadChat, pinned, onReadChat
             )}
           </div>
 
-          {/* Divider */}
-          <div className="h-px bg-gray-100 dark:bg-gray-800 flex-shrink-0" />
-
           {/* ── Body ── */}
-          <div className="overflow-y-auto flex-1 px-6 py-5 space-y-4">
+          <div className="overflow-y-auto flex-1 px-5 sm:px-6 py-4 space-y-3 border-t border-gray-100 dark:border-gray-800">
 
-            {/* RESULT — the most important thing, operator-first */}
-
-            {/* Analyst verdict — shown whenever analyst has submitted */}
             {analystHasVerdict && (
               <div className={`rounded-2xl flex items-center gap-4 px-5 py-4 ${
                 analystFailed ? "bg-red-500" : "bg-emerald-500"
               }`}>
-                <div className="w-14 h-14 rounded-full bg-white/20 ring-2 ring-white/30 flex items-center justify-center flex-shrink-0">
+                <div className="w-12 h-12 rounded-full bg-white/20 ring-2 ring-white/30 flex items-center justify-center flex-shrink-0">
                   {analystFailed
-                    ? <XCircle size={28} className="text-white" />
-                    : <CheckCircle2 size={28} className="text-white" />
+                    ? <XCircle size={24} className="text-white" />
+                    : <CheckCircle2 size={24} className="text-white" />
                   }
                 </div>
                 <div className="min-w-0">
                   <p className="text-white/70 text-[10px] font-bold uppercase tracking-widest mb-0.5">
                     Resultado del analista
                   </p>
-                  <p className="text-white font-black text-3xl leading-tight tracking-tight">
+                  <p className="text-white font-black text-xl sm:text-2xl leading-tight tracking-tight break-words">
                     {analystFailed ? "NO PASÓ" : "SÍ PASÓ"}
+                    {resultadoStep?.notes?.trim() ? (
+                      <span className="font-bold">: {resultadoStep.notes.trim()}</span>
+                    ) : null}
                   </p>
-                  {resultadoStep?.notes && (
-                    <p className="text-white/90 text-sm leading-snug mt-1">
-                      {resultadoStep.notes}
-                    </p>
-                  )}
                 </div>
               </div>
             )}
 
-            {/* Operator comments */}
-            {selectedPhaseSample.comentarios && (
-              <div className="bg-gray-50 dark:bg-gray-800 rounded-xl px-4 py-3">
-                <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest mb-1">Comentario del operador</p>
-                <p className="text-sm text-gray-700 dark:text-gray-200 leading-relaxed">{selectedPhaseSample.comentarios}</p>
+            {selectedPhaseSample.comentarios?.trim() && (
+              <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-800/40 px-4 py-3">
+                <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-1">
+                  Comentario
+                </p>
+                <p className="text-sm text-gray-700 dark:text-gray-200 leading-relaxed whitespace-pre-wrap">
+                  {selectedPhaseSample.comentarios.trim()}
+                </p>
               </div>
             )}
 
-            {/* Details collapsible — single, merged */}
-            <div className="border-t border-gray-100 dark:border-gray-800 pt-3">
+            <div>
               <button
                 type="button"
                 onClick={() => setShowOrden(v => !v)}
-                className="flex items-center gap-1.5 text-sm font-semibold text-gray-400 dark:text-gray-500 hover:text-gray-600 dark:hover:text-gray-300 transition-colors w-full py-2 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800/50 active:scale-95 min-h-[44px]"
+                className="flex items-center justify-between gap-2 text-sm font-semibold text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors w-full py-2.5 px-1 rounded-lg active:scale-[0.99] min-h-[44px] touch-manipulation"
               >
-                <ChevronDown size={15} className={`transition-transform ${showOrden ? "rotate-180" : ""}`} />
-                Detalles
+                <span className="inline-flex items-center gap-1.5">
+                  <ChevronDown size={15} className={`transition-transform ${showOrden ? "rotate-180" : ""}`} />
+                  Más detalles
+                </span>
               </button>
               {showOrden && (
-                <div className="grid grid-cols-2 gap-2 mt-3">
+                <div className="grid grid-cols-2 gap-3 mt-1 p-3 rounded-xl border border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/30">
                   {[
                     { label: "Planta",        value: selectedPhaseSample.planta },
                     { label: "Reactor",       value: selectedPhaseSample.nombre_reactor || selectedPhaseSample.codigo_reactor },
                     { label: "Cód. Material", value: selectedPhaseSample.codigo_material },
                     { label: "Material",      value: selectedPhaseSample.nombre_material },
                     { label: "Turno",         value: selectedPhaseSample.grupo_turno },
+                    { label: "Operador",      value: operador },
                     { label: "Analista",      value: selectedPhaseSample.assigned_name },
-                    { label: "Fecha",         value: selectedPhaseSample.created_at ? `${fmtDate(selectedPhaseSample.created_at)} ${fmtTime(selectedPhaseSample.created_at)}` : null },
                     { label: "Nº Empleado",   value: selectedPhaseSample.numero_empleado ? `#${selectedPhaseSample.numero_empleado}` : null },
+                    { label: "Fecha",         value: selectedPhaseSample.created_at ? `${fmtDate(selectedPhaseSample.created_at)} ${fmtTime(selectedPhaseSample.created_at)}` : null },
                   ].filter(r => r.value).map(({ label, value }) => (
                     <div key={label} className="min-w-0">
-                      <p className="text-[10px] text-gray-400 dark:text-gray-500">{label}</p>
-                      <p className="text-xs font-semibold text-gray-700 dark:text-gray-200 truncate">{value}</p>
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500 mb-0.5">{label}</p>
+                      <p className="text-xs font-semibold text-gray-800 dark:text-gray-200 truncate" title={String(value)}>{value}</p>
                     </div>
                   ))}
-                  {/* Turno + Operador as a full-width row */}
-                  {(sample.grupo_turno || operador) && (
-                    <div className="col-span-2 min-w-0">
-                      <p className="text-[10px] text-gray-400 dark:text-gray-500">Turno · Operador</p>
-                      <p className="text-xs font-semibold text-gray-700 dark:text-gray-200 truncate">
-                        {[sample.grupo_turno ? sample.grupo_turno.toUpperCase() : null, operador].filter(Boolean).join(" · ")}
-                      </p>
-                    </div>
-                  )}
                 </div>
               )}
             </div>
@@ -909,15 +995,46 @@ const ROW_BG = {
   cancelled:   "bg-white dark:bg-gray-900 opacity-50 grayscale hover:bg-gray-50",
 };
 
-function SampleRow({ sample, isNew, onPin, onChat, unreadChat, stepNames, onRowClick, onDismiss, visibleCols = new Set() }) {
+const LS_CONFIRMED_KEY = "qc_confirmed_ids";
+function readConfirmedIds() {
+  try { return new Set(JSON.parse(localStorage.getItem(LS_CONFIRMED_KEY) || "[]")); }
+  catch { return new Set(); }
+}
+function writeConfirmedIds(set) {
+  try { localStorage.setItem(LS_CONFIRMED_KEY, JSON.stringify([...set])); } catch {}
+}
+
+function SampleRow({ sample, isNew, onPin, onChat, unreadChat, stepNames, onRowClick, onDismiss, onNewPhase, visibleCols = new Set() }) {
   const [menuPos, setMenuPos] = useState(null);
+  const [choosing, setChoosing] = useState(() => readConfirmedIds().has(Number(sample.id)));
   const [confirming, setConfirming] = useState(false);
+  const [showTerminarConfirm, setShowTerminarConfirm] = useState(false);
   const menuBtnRef = useRef(null);
 
   const handleConfirm = (e) => {
+    if (choosing) return;
     e.stopPropagation();
+    setChoosing(true);
+    const ids = readConfirmedIds();
+    ids.add(Number(sample.id));
+    writeConfirmedIds(ids);
+  };
+
+  const handleTerminarClick = (e) => {
+    e.stopPropagation();
+    setShowTerminarConfirm(true);
+  };
+
+  const handleTerminarConfirm = () => {
+    setShowTerminarConfirm(false);
     setConfirming(true);
+    setChoosing(false);
     setTimeout(() => onDismiss(sample.id), 700);
+  };
+
+  const handleContinuar = (e) => {
+    e.stopPropagation();
+    if (onNewPhase) onNewPhase(sample);
   };
 
   const calcPos = useCallback(() => {
@@ -936,11 +1053,12 @@ function SampleRow({ sample, isNew, onPin, onChat, unreadChat, stepNames, onRowC
   const rowBg = ROW_BG[sample.status] || ROW_BG.pending;
 
   return (
+    <>
     <tr
       className={`border-b border-gray-100 dark:border-gray-800 transition-all duration-200 cursor-pointer
         ${rowBg}
         ${isNew ? "outline outline-2 outline-green-400" : ""}
-        ${isCompleted && !confirming ? "outline outline-2 outline-green-400" : ""}
+        ${isCompleted && !confirming && !choosing ? "outline outline-2 outline-green-400" : ""}
         ${confirming ? "opacity-50" : ""}
       `}
       onClick={onRowClick ? (e) => { if (e.target.closest("button")) return; onRowClick(sample); } : undefined}
@@ -948,7 +1066,7 @@ function SampleRow({ sample, isNew, onPin, onChat, unreadChat, stepNames, onRowC
       {/* Ticket */}
       <td className="px-3 py-3 whitespace-nowrap">
         <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase leading-none mb-0.5">Ticket</p>
-        <p className="font-mono font-black text-2xl text-indigo-600 dark:text-indigo-400 leading-none">#{sample.id}</p>
+        <p className="font-mono font-black text-2xl text-indigo-600 dark:text-indigo-400 leading-none">#{sample.ticket || sample.id}</p>
       </td>
 
       {/* Reactor */}
@@ -976,19 +1094,42 @@ function SampleRow({ sample, isNew, onPin, onChat, unreadChat, stepNames, onRowC
       {/* Estado / Confirmar */}
       {visibleCols.has("estado") && <td className="px-3 py-3 whitespace-nowrap">
         {isCompleted && onDismiss ? (
-          <button
-            type="button"
-            onClick={handleConfirm}
-            disabled={confirming}
-            className={`relative flex items-center gap-2 px-4 py-2.5 rounded-full font-black text-base active:scale-95 border-2 border-green-400 text-white ${
-              confirming
-                ? "bg-green-400 cursor-default scale-95"
-                : "animate-confirm-pulse"
-            }`}
-          >
-            <CheckCircle2 size={18} className="relative z-10" />
-            <span className="relative z-10">{confirming ? "✓ Listo" : "Confirmar"}</span>
-          </button>
+          confirming ? (
+            <div className="flex items-center gap-2 px-4 py-2.5 rounded-full font-black text-base bg-green-400 text-white border-2 border-green-400 cursor-default scale-95">
+              <CheckCircle2 size={18} className="relative z-10" />
+              <span className="relative z-10">✓ Listo</span>
+            </div>
+          ) : choosing ? (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleContinuar}
+                className="flex items-center gap-1.5 px-3 py-2.5 rounded-full font-black text-sm active:scale-95 border-2 border-indigo-400 bg-indigo-500 text-white hover:bg-indigo-600 transition-all"
+                title="Abrir nueva fase con esta orden"
+              >
+                <Plus size={16} />
+                Continuar
+              </button>
+              <button
+                type="button"
+                onClick={handleTerminarClick}
+                className="flex items-center gap-1.5 px-3 py-2.5 rounded-full font-black text-sm active:scale-95 border-2 border-green-500 bg-green-500 text-white hover:bg-green-600 transition-all"
+                title="Cerrar orden y enviar al historial"
+              >
+                <CheckCircle2 size={16} />
+                Terminar
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleConfirm}
+              className="relative flex items-center gap-2 px-4 py-2.5 rounded-full font-black text-base active:scale-95 border-2 border-green-400 text-white animate-confirm-pulse"
+            >
+              <CheckCircle2 size={18} className="relative z-10" />
+              <span className="relative z-10">Confirmar</span>
+            </button>
+          )
         ) : (
           <SampleStatusBadge status={sample.status} size="lg" />
         )}
@@ -1092,6 +1233,52 @@ function SampleRow({ sample, isNew, onPin, onChat, unreadChat, stepNames, onRowC
         </div>
       </td>
     </tr>
+    {showTerminarConfirm && createPortal(
+      <div
+        className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
+        onClick={(e) => { e.stopPropagation(); setShowTerminarConfirm(false); }}
+      >
+        <div
+          className="w-full max-w-md rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 shadow-2xl p-5"
+          onClick={(e) => e.stopPropagation()}
+        >
+          <div className="flex items-center gap-3 mb-3">
+            <div className="w-10 h-10 rounded-xl bg-green-100 dark:bg-green-950/40 text-green-600 dark:text-green-400 flex items-center justify-center shrink-0">
+              <CheckCircle2 size={20} />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-base font-bold text-gray-900 dark:text-white">¿Terminar esta orden?</h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 truncate">
+                Ticket #{sample.ticket || sample.id}
+                {(sample.codigo_orden || sample.code) ? ` · ${sample.codigo_orden || sample.code}` : ""}
+              </p>
+            </div>
+          </div>
+          <p className="text-sm text-gray-600 dark:text-gray-300 mb-5 leading-relaxed">
+            Al confirmar, la orden se cerrará y se enviará al historial.
+            El código de orden quedará bloqueado y no podrá usarse para nuevas fases.
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setShowTerminarConfirm(false)}
+              className="flex-1 py-2.5 px-3 rounded-xl border border-gray-200 dark:border-gray-700 text-sm font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={handleTerminarConfirm}
+              className="flex-1 py-2.5 px-3 rounded-xl bg-green-500 hover:bg-green-600 text-white text-sm font-bold transition-colors"
+            >
+              Sí, terminar orden
+            </button>
+          </div>
+        </div>
+      </div>,
+      document.body
+    )}
+    </>
   );
 }
 
@@ -1120,12 +1307,12 @@ export default function PublicStatus() {
       try { localStorage.setItem("qc_dismissed_ids", JSON.stringify([...next])); } catch {}
       return next;
     });
-    // Guardar fecha de confirmación del operador
     try {
       const dates = JSON.parse(localStorage.getItem("qc_confirmed_at") || "{}");
       dates[Number(id)] = new Date().toISOString();
       localStorage.setItem("qc_confirmed_at", JSON.stringify(dates));
     } catch {}
+    axios.post(`/api/samples/${id}/dismiss`).catch(() => {});
   }, []);
 
   const [showModal, setShowModal] = useState(false);
@@ -1228,6 +1415,25 @@ export default function PublicStatus() {
     }
   }, [apiSearch, statusFilter, plantaFilter, dateFrom, dateTo]);
 
+  const loadSamplesRef = useRef(loadSamples);
+  useEffect(() => { loadSamplesRef.current = loadSamples; }, [loadSamples]);
+
+  // Al montar: obtener IDs confirmados desde el backend para sincronizar entre PCs
+  useEffect(() => {
+    axios.get("/api/samples/dismissed")
+      .then(r => {
+        if (Array.isArray(r.data) && r.data.length) {
+          setDismissedIds(prev => {
+            const next = new Set(prev);
+            r.data.forEach(id => next.add(Number(id)));
+            try { localStorage.setItem("qc_dismissed_ids", JSON.stringify([...next])); } catch {}
+            return next;
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     loadSamples();
   }, [loadSamples]);
@@ -1243,12 +1449,14 @@ export default function PublicStatus() {
 
     // Actualiza un sample dentro de grouped_samples también
     const patchSample = (s, id, patch) => {
-      if (s.id === id) return { ...s, ...patch };
+      const withActivity = { ...patch, updated_at: patch.updated_at || new Date().toISOString() };
+      if (s.id === id) return { ...s, ...withActivity };
       if (s.grouped_samples?.some(gs => gs.id === id)) {
         return {
           ...s,
-          ...(s.id === id ? patch : {}),
-          grouped_samples: s.grouped_samples.map(gs => gs.id === id ? { ...gs, ...patch } : gs),
+          ...(s.id === id ? withActivity : {}),
+          updated_at: withActivity.updated_at,
+          grouped_samples: s.grouped_samples.map(gs => gs.id === id ? { ...gs, ...withActivity } : gs),
         };
       }
       return s;
@@ -1258,25 +1466,66 @@ export default function PublicStatus() {
     const handleStatusChange = ({ id, status }) => {
       setSamples(prev => prev.map(s => patchSample(s, id, { status })));
       setDetailSample(prev => prev ? patchSample(prev, id, { status }) : prev);
+      setPage(1);
     };
 
     // Status + pasos completos (step update, retry)
     const handleStepsUpdated = ({ sampleId, status, steps }) => {
       setSamples(prev => prev.map(s => patchSample(s, sampleId, { status, steps })));
       setDetailSample(prev => prev ? patchSample(prev, sampleId, { status, steps }) : prev);
+      setPage(1);
     };
 
     socket.on("sample-status-changed", handleStatusChange);
     socket.on("sample-steps-updated", handleStepsUpdated);
+
+    const handleNewSample = () => { loadSamplesRef.current(); };
+    const handleDismissed = ({ id }) => {
+      setDismissedIds(prev => {
+        const next = new Set(prev);
+        next.add(Number(id));
+        try { localStorage.setItem("qc_dismissed_ids", JSON.stringify([...next])); } catch {}
+        return next;
+      });
+      try {
+        const dates = JSON.parse(localStorage.getItem("qc_confirmed_at") || "{}");
+        dates[Number(id)] = new Date().toISOString();
+        localStorage.setItem("qc_confirmed_at", JSON.stringify(dates));
+      } catch {}
+    };
+    const handleRestored = ({ id }) => {
+      setDismissedIds(prev => {
+        const next = new Set(prev);
+        next.delete(Number(id));
+        try { localStorage.setItem("qc_dismissed_ids", JSON.stringify([...next])); } catch {}
+        return next;
+      });
+      try {
+        const dates = JSON.parse(localStorage.getItem("qc_confirmed_at") || "{}");
+        delete dates[Number(id)];
+        localStorage.setItem("qc_confirmed_at", JSON.stringify(dates));
+      } catch {}
+    };
+    socket.on("new-sample", handleNewSample);
+    socket.on("sample-dismissed", handleDismissed);
+    socket.on("sample-restored", handleRestored);
     return () => {
       socket.off("sample-status-changed", handleStatusChange);
       socket.off("sample-steps-updated", handleStepsUpdated);
+      socket.off("new-sample", handleNewSample);
+      socket.off("sample-dismissed", handleDismissed);
+      socket.off("sample-restored", handleRestored);
     };
   }, []);
 
 
+  const activityAt = (s) => {
+    const t = new Date(s?.updated_at || s?.created_at || 0).getTime();
+    return Number.isNaN(t) ? 0 : t;
+  };
+
   const sorted = useMemo(() =>
-    [...samples].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)),
+    [...samples].sort((a, b) => activityAt(b) - activityAt(a) || (b.id - a.id)),
     [samples]
   );
 
@@ -1303,8 +1552,8 @@ export default function PublicStatus() {
       const incomingFase = Number(sample.fase || 1);
       const currentAttempt = Number(current.attempt || 1);
       const incomingAttempt = Number(sample.attempt || 1);
-      const currentDate = new Date(current.created_at).getTime();
-      const incomingDate = new Date(sample.created_at).getTime();
+      const currentDate = activityAt(current);
+      const incomingDate = activityAt(sample);
       const incomingIsNewer =
         incomingFase > currentFase ||
         (incomingFase === currentFase && (
@@ -1321,10 +1570,18 @@ export default function PublicStatus() {
       } else {
         current.grouped_samples = [...(current.grouped_samples || []), sample];
         current.phase_count = current.grouped_samples.length;
+        // La actividad del grupo es la más reciente de sus fases
+        if (incomingDate > activityAt(current)) {
+          current.updated_at = sample.updated_at || sample.created_at;
+        }
       }
     }
 
-    return [...groups.values()].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
+    return [...groups.values()].sort((a, b) => {
+      const aMax = Math.max(...(a.grouped_samples || [a]).map(activityAt));
+      const bMax = Math.max(...(b.grouped_samples || [b]).map(activityAt));
+      return bMax - aMax || (b.id - a.id);
+    });
   }, [sorted]);
 
   const visibleSamples = useMemo(() => (
@@ -1425,8 +1682,18 @@ export default function PublicStatus() {
             />
           </div>
 
-          {/* ── Derecha: columnas + historial + nueva muestra ── */}
+          {/* ── Derecha: refresh + columnas + historial + nueva muestra ── */}
           <div className="flex items-center gap-3 flex-shrink-0 ml-auto">
+
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="flex items-center gap-2 px-4 py-3 rounded-xl border-2 border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 font-bold text-base text-gray-600 dark:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-800 active:scale-95 transition-all min-h-[48px]"
+              title="Actualizar página (Ctrl+F5)"
+            >
+              <RefreshCw size={18} className="text-gray-400 dark:text-gray-500" />
+              <span className="hidden sm:inline">Actualizar</span>
+            </button>
 
             {/* Selector de columnas */}
             <div ref={colMenuRef} className="relative">
@@ -1592,6 +1859,7 @@ export default function PublicStatus() {
                       stepNames={stepNames}
                       onRowClick={setDetailSample}
                       onDismiss={dismissSample}
+                      onNewPhase={(s) => { setNewPhaseOrden(s.codigo_orden || ""); setShowModal(true); }}
                       visibleCols={visibleCols}
                     />
                   ))}

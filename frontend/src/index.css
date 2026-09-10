@@ -107,9 +107,49 @@
   .animate-fade-out  { animation: fadeOut  0.3s ease-out forwards; }
   .animate-slide-up  { animation: slideUp  0.3s ease-out forwards; }
   .animate-fade-in   { animation: fadeIn   0.4s ease-out forwards; }
+
+  /* Login entrance */
+  .login-enter {
+    opacity: 0;
+    animation: loginEnterUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation-delay: var(--login-delay, 0ms);
+  }
+  .login-enter-right {
+    opacity: 0;
+    animation: loginEnterRight 0.7s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation-delay: var(--login-delay, 0ms);
+  }
+  .login-enter-fade {
+    opacity: 0;
+    animation: loginEnterFade 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation-delay: var(--login-delay, 0ms);
+  }
 }
 
 @keyframes slideIn  { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0);    opacity: 1; } }
 @keyframes fadeOut  { from { opacity: 1; }  to { opacity: 0; } }
 @keyframes slideUp  { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0);    opacity: 1; } }
 @keyframes fadeIn   { from { opacity: 0; }  to { opacity: 1; } }
+
+@keyframes loginEnterUp {
+  from { opacity: 0; transform: translateY(14px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes loginEnterRight {
+  from { opacity: 0; transform: translateX(36px); }
+  to   { opacity: 1; transform: translateX(0); }
+}
+@keyframes loginEnterFade {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-enter,
+  .login-enter-right,
+  .login-enter-fade {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+}

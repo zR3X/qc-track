@@ -27,6 +27,13 @@ router.put("/:sampleId/read", authMiddleware(), async (req, res) => {
       "UPDATE chat_messages SET leido=1 WHERE muestra_id=? AND sender_role='operator' AND leido=0",
       [req.params.sampleId]
     );
+    const io = req.app.get("io");
+    if (io) {
+      io.emit("display-changed", {
+        type: "chat-read",
+        sampleId: Number(req.params.sampleId),
+      });
+    }
     res.json({ ok: true });
   } catch (e) {
     console.error(e);

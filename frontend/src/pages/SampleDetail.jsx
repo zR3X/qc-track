@@ -8,17 +8,8 @@ import StepTracker from "../components/StepTracker";
 import SampleStatusBadge from "../components/SampleStatusBadge";
 import MiniProgress from "../components/MiniProgress";
 import ChatPanel from "../components/ChatPanel";
-import { SHOW_RESET_STEP_BUTTON } from "../config/featureFlags";
 import SearchBar from "../components/SearchBar";
 import { useNavActions } from "../context/NavActionsContext";
-
-const ALLOWED_TRANSITIONS = {
-  pending:     ["passed", "failed"],
-  in_progress: ["passed", "failed"],
-  passed:      ["pending"],
-  failed:      ["pending"],
-  skipped:     ["pending"],
-};
 
 const STATUS_LABELS = {
   pending:     "Pendiente",
@@ -35,15 +26,6 @@ const STATUS_STYLES = {
   failed:      "bg-red-50 dark:bg-red-950 border-red-400 dark:border-red-500 text-red-600 dark:text-red-400",
   skipped:     "bg-yellow-50 dark:bg-yellow-950 border-yellow-400 dark:border-yellow-500 text-yellow-600 dark:text-yellow-400",
 };
-
-const STATUS_ACCENT = {
-  pending:     "from-gray-400 to-gray-500",
-  in_progress: "from-blue-500 to-blue-600",
-  completed:   "from-emerald-500 to-emerald-600",
-  rejected:    "from-red-500 to-red-600",
-  cancelled:   "from-zinc-400 to-zinc-500",
-};
-
 
 const PHASE_STATUS_UI = {
   pending:     { label: "Pendiente",  dot: "bg-gray-300 dark:bg-gray-600",   text: "text-gray-500 dark:text-gray-400",    ring: "ring-gray-300 dark:ring-gray-600" },
@@ -62,8 +44,9 @@ function normalizeStepName(name = "") {
 }
 
 /* ── Modal de paso ────────────────────────────────────────────────────────── */
-function StepNotesModal({ step, onClose, onSave, analysts = [], userRole }) {
-  const [status, setStatus] = useState(step.status);
+function StepNotesModal({ step, onClose, onSave, analysts = [] }) {
+  // Estado fijado al abrir desde Aprobar / Marcar Fallo — no se puede cambiar aquí
+  const [status] = useState(step.status);
   const [notes, setNotes] = useState(step.notes || "");
   const [analystId, setAnalystId] = useState("");
   const [loading, setLoading] = useState(false);
@@ -78,11 +61,6 @@ function StepNotesModal({ step, onClose, onSave, analysts = [], userRole }) {
     setLoading(false);
     onClose();
   };
-
-  const validTargets = (ALLOWED_TRANSITIONS[step.originalStatus] || []).filter(
-    (t) => SHOW_RESET_STEP_BUTTON || t !== "pending"
-  );
-  const STATUS_OPTS = validTargets.map(v => ({ value: v, label: STATUS_LABELS[v] }));
 
   return (
     <div className="fixed inset-0 bg-black/50 dark:bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={onClose}>
@@ -100,32 +78,18 @@ function StepNotesModal({ step, onClose, onSave, analysts = [], userRole }) {
         </div>
 
         <div className="px-5 py-4 space-y-4">
-          {/* Estado actual */}
-          <div className="flex items-center gap-2 bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5">
-            <span className="text-xs text-gray-400 dark:text-gray-500">Estado actual:</span>
+          {/* Estado actual → nuevo (fijo) */}
+          <div className="flex items-center gap-2 flex-wrap bg-gray-50 dark:bg-gray-800/60 border border-gray-200 dark:border-gray-700 rounded-xl px-3.5 py-2.5">
+            <span className="text-xs text-gray-400 dark:text-gray-500">De:</span>
             <span className={`font-semibold px-2.5 py-0.5 rounded-full border text-xs ${STATUS_STYLES[step.originalStatus]}`}>
               {STATUS_LABELS[step.originalStatus]}
             </span>
+            <span className="text-xs text-gray-300 dark:text-gray-600">→</span>
+            <span className="text-xs text-gray-400 dark:text-gray-500">A:</span>
+            <span className={`font-semibold px-2.5 py-0.5 rounded-full border text-xs ${STATUS_STYLES[status]}`}>
+              {STATUS_LABELS[status]}
+            </span>
           </div>
-
-          {/* Cambiar estado */}
-          {STATUS_OPTS.length > 0 && (
-            <div>
-              <label className="text-[10px] font-bold uppercase tracking-widest text-gray-400 dark:text-gray-500 block mb-2">Cambiar a</label>
-              <div className="grid grid-cols-2 gap-2">
-                {STATUS_OPTS.map(o => (
-                  <button key={o.value} onClick={() => setStatus(o.value)}
-                    className={`py-2.5 px-3 rounded-xl text-xs font-semibold transition-all border ${
-                      status === o.value
-                        ? `${STATUS_STYLES[o.value]} ring-2 ring-offset-1 ring-current shadow-sm`
-                        : "bg-gray-50 dark:bg-gray-800 border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:border-gray-300 dark:hover:border-gray-600"
-                    }`}>
-                    {o.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
 
           {/* Analista */}
           {analysts.length > 0 && (
@@ -139,17 +103,17 @@ function StepNotesModal({ step, onClose, onSave, analysts = [], userRole }) {
             </div>
           )}
 
-          {/* Notas */}
+          {/* Resultado */}
           <div>
-            <label className="text-[10px] font-bold uppercase tracking-widest text-gray-400 dark:text-gray-500 block mb-2">Notas</label>
+            <label className="text-[10px] font-bold uppercase tracking-widest text-gray-400 dark:text-gray-500 block mb-2">Resultado</label>
             <textarea value={notes} onChange={e => setNotes(e.target.value)}
-              placeholder="Escribe el resultado…" rows={3}
+              placeholder="Escribe el resultado de la muestra…" rows={3}
               className="w-full bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-900 dark:text-white rounded-xl px-3.5 py-2.5 text-sm resize-none focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 placeholder-gray-300 dark:placeholder-gray-600"
             />
           </div>
 
           <button onClick={handleSave} disabled={loading || !hasChanges || (analysts.length > 0 && !analystId)}
-            className="w-full bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2 shadow-sm shadow-indigo-500/20">
+            className="w-full bg-indigo-600 hover:bg-indigo-500 active:bg-indigo-700 disabled:opacity-40 disabled:cursor-not-allowed text-white py-2.5 rounded-xl text-sm font-semibold transition-all flex items-center justify-center gap-2 shadow-sm shadow-indigo-600/20">
             {loading ? <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <Save size={14} />}
             Guardar cambios
           </button>
@@ -174,6 +138,8 @@ export default function SampleDetail() {
   const [retrying, setRetrying] = useState(false);
   const [showCancel, setShowCancel] = useState(false);
   const [cancelling, setCancelling] = useState(false);
+  const [showUncancel, setShowUncancel] = useState(false);
+  const [uncancelling, setUncancelling] = useState(false);
   const [analysts, setAnalysts] = useState([]);
   const [showApprovalPending, setShowApprovalPending] = useState(false);
   const [sending, setSending] = useState(false);
@@ -308,6 +274,18 @@ export default function SampleDetail() {
     } finally { setCancelling(false); }
   };
 
+  const handleUncancel = async () => {
+    setUncancelling(true);
+    try {
+      await axios.post(`/api/samples/${id}/uncancel`);
+      await fetchSample();
+      await fetchPhaseSamples();
+      setShowUncancel(false);
+    } catch (e) {
+      window.alert(e.response?.data?.error || "No se pudo reactivar la muestra");
+    } finally { setUncancelling(false); }
+  };
+
   /* ── Loading ── */
   if (loading) return (
     <div className="flex flex-col items-center justify-center h-64 gap-3">
@@ -318,9 +296,7 @@ export default function SampleDetail() {
 
   if (!sample) return null;
 
-  const accentGradient = STATUS_ACCENT[sample.status] || "from-gray-400 to-gray-500";
   const completedSteps = processPhases.filter(s => s.status === "passed").length;
-  const progressPct = processPhases.length ? Math.round((completedSteps / processPhases.length) * 100) : 0;
 
   return (
     <div className="flex flex-col lg:flex-row gap-4 p-3 lg:p-4 items-start">
@@ -330,19 +306,16 @@ export default function SampleDetail() {
 
         {/* Back + actions row */}
         <div className="flex items-center justify-between gap-2">
-          <Link to="/dashboard" className="inline-flex items-center gap-1.5 text-xs font-semibold text-gray-500 dark:text-gray-400 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors group">
-            <ArrowLeft size={13} className="transition-transform group-hover:-translate-x-0.5" />
+          <Link
+            to="/dashboard"
+            className="inline-flex items-center gap-2 min-h-[44px] px-3.5 py-2 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 text-sm font-bold text-gray-600 dark:text-gray-300 hover:border-indigo-300 dark:hover:border-indigo-600 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50/50 dark:hover:bg-indigo-950/30 active:scale-[0.98] transition-all touch-manipulation shadow-sm"
+          >
+            <ArrowLeft size={16} strokeWidth={2.5} />
             Dashboard
           </Link>
 
           {/* Action buttons */}
           <div className="flex items-center gap-1">
-            {sample.status === "rejected" && (
-              <button onClick={() => setShowRetry(true)} title="Reintentar"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-700/50 hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-all">
-                <RotateCcw size={12} /> Reintentar
-              </button>
-            )}
             {sample.status !== "completed" && sample.status !== "cancelled" && (
               <button onClick={() => setShowCancel(true)} title="Cancelar muestra"
                 className="p-1.5 rounded-lg text-gray-400 hover:text-zinc-600 dark:hover:text-zinc-300 hover:bg-gray-100 dark:hover:bg-gray-800 transition-all">
@@ -369,87 +342,135 @@ export default function SampleDetail() {
 
         {/* ── Header card ── */}
         <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl overflow-hidden shadow-sm dark:shadow-none">
-          {/* Color accent strip */}
-          <div className={`h-1 w-full bg-gradient-to-r ${accentGradient}`} />
-
           <div className="p-5">
-            <div className="flex items-start justify-between gap-4">
+            {/* Fila principal: ticket · orden/material · estado */}
+            <div className="flex items-center gap-4 sm:gap-5">
+              <p className="font-mono font-black text-3xl sm:text-4xl text-indigo-600 dark:text-indigo-400 tracking-tight leading-none select-none flex-shrink-0">
+                #{sample.ticket || sample.id}
+              </p>
+
               <div className="min-w-0 flex-1">
-                {/* Ticket ID */}
-                <p className="text-[10px] font-mono font-black text-indigo-500 dark:text-indigo-400 uppercase tracking-widest leading-none mb-1.5 select-none">
-                  Ticket <span className="text-xl">#{sample.id}</span>
-                </p>
-                {/* Código de orden */}
-                <div className="flex items-center gap-2 mb-1 flex-wrap">
-                  <span className="font-mono text-lg font-black tracking-tight text-gray-700 dark:text-gray-300 leading-none">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="font-mono text-sm sm:text-base font-bold text-gray-800 dark:text-gray-200 tracking-tight truncate">
                     {sample.codigo_orden || sample.code}
                   </span>
                   {sample.attempt > 1 && (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 dark:bg-orange-900/40 text-orange-700 dark:text-orange-300 border border-orange-200 dark:border-orange-700">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-orange-50 dark:bg-orange-950/40 text-orange-700 dark:text-orange-300 border border-orange-200/80 dark:border-orange-800/50">
                       Intento #{sample.attempt}
                     </span>
                   )}
                   {sample.fase > 1 && (
-                    <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-700">
+                    <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border border-indigo-200/80 dark:border-indigo-800/50">
                       Fase {sample.fase}
                     </span>
                   )}
                 </div>
-
-                {/* Nombre producto */}
-                <h1 className="text-base font-bold text-gray-900 dark:text-white leading-snug">
+                <h1 className="text-base sm:text-lg font-black text-gray-900 dark:text-white leading-snug tracking-tight truncate mt-0.5">
                   {sample.nombre_material || sample.product_name}
                 </h1>
               </div>
 
-              {/* Status badge */}
-              <div className="flex-shrink-0">
+              <div className="flex-shrink-0 flex items-center gap-2">
+                {sample.status === "rejected" && (
+                  <button
+                    type="button"
+                    onClick={() => setShowRetry(true)}
+                    title="Reintentar"
+                    className="inline-flex items-center gap-2 font-bold rounded-full border-2 px-4 py-2 text-base bg-amber-50 dark:bg-amber-950 border-amber-400 dark:border-amber-500 text-amber-700 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/50 active:scale-[0.98] transition-all"
+                  >
+                    <RotateCcw size={14} strokeWidth={2.5} />
+                    Reintentar
+                  </button>
+                )}
+                {sample.status === "cancelled" && user?.role === "admin" && (
+                  <button
+                    type="button"
+                    onClick={() => setShowUncancel(true)}
+                    title="Reactivar muestra"
+                    className="inline-flex items-center gap-2 font-bold rounded-full border-2 px-4 py-2 text-base bg-indigo-50 dark:bg-indigo-950 border-indigo-400 dark:border-indigo-500 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 active:scale-[0.98] transition-all"
+                  >
+                    <RotateCcw size={14} strokeWidth={2.5} />
+                    Reactivar
+                  </button>
+                )}
                 <SampleStatusBadge status={sample.status} size="lg" />
               </div>
             </div>
 
-            {/* Progress bar */}
-            <div className="mt-4">
-              <div className="h-1.5 bg-gray-100 dark:bg-gray-800 rounded-full overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all duration-500 bg-gradient-to-r ${accentGradient}`}
-                  style={{ width: `${progressPct}%` }}
-                />
-              </div>
-            </div>
+            {/* Separador indigo */}
+            <div className="mt-4 h-px bg-indigo-200 dark:bg-indigo-800/60" />
 
-            {/* Comentarios */}
-            {sample.comentarios && (
-              <div className="mt-3 bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/40 rounded-xl px-3.5 py-2.5">
-                <p className="text-xs text-amber-900 dark:text-amber-200 leading-relaxed">{sample.comentarios}</p>
+            {/* Comentario — estilo ficha, sin ámbar */}
+            {sample.comentarios?.trim() && (
+              <div className="mt-4">
+                <p className="inline-flex text-[10px] font-bold uppercase tracking-[0.14em] text-gray-400 dark:text-gray-500 border border-gray-200 dark:border-gray-700 rounded-md px-2 py-0.5 mb-2">
+                  Comentario
+                </p>
+                <div className="rounded-xl border border-gray-200 dark:border-gray-700 bg-gray-50/80 dark:bg-gray-800/40 px-3.5 py-3">
+                  <p className="text-sm text-gray-700 dark:text-gray-200 leading-relaxed whitespace-pre-wrap">
+                    {sample.comentarios.trim()}
+                  </p>
+                </div>
               </div>
             )}
           </div>
 
-          {/* Footer metadata — una sola fila con todo */}
-          <div className="px-5 py-2.5 bg-gray-50/80 dark:bg-gray-800/30 border-t border-gray-100 dark:border-gray-800/60 flex flex-wrap items-center gap-x-4 gap-y-1">
-            <div className="flex items-center gap-1.5 text-[11px] text-gray-400 dark:text-gray-500">
-              <Calendar size={11} />
-              <span>{fmtDateTime(sample.created_at)}</span>
-            </div>
-            {sample.grupo_turno && (
-              <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">Turno {sample.grupo_turno}</span>
-            )}
-            {sample.nombre_reactor && (
-              <span className="text-[11px] text-gray-400 dark:text-gray-500">{sample.nombre_reactor}</span>
-            )}
-            {(sample.nombre_empleado || sample.apellido_empleado) && (
-              <div className="flex items-center gap-1 text-[11px] text-gray-400 dark:text-gray-500">
-                <User size={10} />
-                <span>{[sample.nombre_empleado?.split(" ")[0], sample.apellido_empleado?.split(" ")[0]].filter(Boolean).join(" ")}</span>
-              </div>
-            )}
-            {sample.assigned_name && (
-              <div className="flex items-center gap-1 text-[11px] text-gray-400 dark:text-gray-500">
-                <User size={10} />
-                <span>{sample.assigned_name}</span>
-              </div>
-            )}
+          {/* Meta */}
+          <div className="px-5 py-3 bg-gray-50/90 dark:bg-gray-800/40 border-t border-gray-100 dark:border-gray-800 flex flex-wrap items-center gap-x-0 gap-y-1.5 text-[11px]">
+            {[
+              {
+                key: "fecha",
+                node: (
+                  <span className="inline-flex items-center gap-1.5 text-gray-500 dark:text-gray-400">
+                    <Calendar size={11} className="flex-shrink-0" />
+                    {fmtDateTime(sample.created_at)}
+                  </span>
+                ),
+              },
+              sample.grupo_turno && {
+                key: "turno",
+                node: (
+                  <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                    Turno {sample.grupo_turno}
+                  </span>
+                ),
+              },
+              sample.nombre_reactor && {
+                key: "reactor",
+                node: (
+                  <span className="text-gray-500 dark:text-gray-400 truncate max-w-[220px]" title={sample.nombre_reactor}>
+                    {sample.nombre_reactor}
+                  </span>
+                ),
+              },
+              (sample.nombre_empleado || sample.apellido_empleado) && {
+                key: "operador",
+                node: (
+                  <span className="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
+                    <User size={10} className="flex-shrink-0" />
+                    {[sample.nombre_empleado?.split(" ")[0], sample.apellido_empleado?.split(" ")[0]].filter(Boolean).join(" ")}
+                  </span>
+                ),
+              },
+              sample.assigned_name && {
+                key: "asignado",
+                node: (
+                  <span className="inline-flex items-center gap-1 text-gray-500 dark:text-gray-400">
+                    <User size={10} className="flex-shrink-0" />
+                    {sample.assigned_name}
+                  </span>
+                ),
+              },
+            ].filter(Boolean).map((item, i) => (
+              <span key={item.key} className="inline-flex items-center">
+                {i > 0 && (
+                  <span className="mx-2.5 text-gray-300 dark:text-gray-600 select-none" aria-hidden>
+                    ·
+                  </span>
+                )}
+                {item.node}
+              </span>
+            ))}
           </div>
         </div>
 
@@ -457,48 +478,54 @@ export default function SampleDetail() {
         <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl overflow-hidden shadow-sm dark:shadow-none">
 
           {/* Steps header */}
-          <div className="px-5 py-3.5 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between">
-            <h2 className="text-[11px] font-black uppercase tracking-widest text-gray-500 dark:text-gray-400">Control de Calidad</h2>
-            <span className="text-[10px] font-bold text-gray-400 dark:text-gray-600 tabular-nums">{completedSteps}/{processPhases.length} pasos</span>
+          <div className="px-5 py-4 border-b border-gray-100 dark:border-gray-800 flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-black text-gray-900 dark:text-white tracking-tight">
+                Control de Calidad
+              </h2>
+              <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
+                Actualiza cada paso en orden
+              </p>
+            </div>
+            <span className="inline-flex items-center px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-800/50 text-[11px] font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
+              {completedSteps}/{processPhases.length} pasos
+            </span>
           </div>
 
           <div className="p-5">
-            {/* Wizard de fases */}
+            {/* Selector de fases — chips compactos */}
             {orderedPhases.length > 0 && (
               <div className="mb-5">
-                <p className="text-[10px] font-bold uppercase tracking-widest text-gray-400 dark:text-gray-500 mb-3">
-                  {orderedPhases.length > 1 ? "Historial de fases" : "Fase"}
+                <p className="text-[10px] font-bold uppercase tracking-[0.16em] text-gray-400 dark:text-gray-500 mb-2.5">
+                  {orderedPhases.length > 1 ? "Fases de la orden" : "Fase actual"}
                 </p>
-                <div className="flex flex-wrap items-center gap-2">
-                  {orderedPhases.map((phase, idx) => {
+                <div className="flex flex-wrap gap-2">
+                  {orderedPhases.map((phase) => {
                     const phaseStatus = getPhaseUiStatus(phase.status);
                     const ui = PHASE_STATUS_UI[phaseStatus] || PHASE_STATUS_UI.pending;
                     const isSelected = selectedPhase?.id === phase.id;
-                    const isCompleted = phaseStatus === "completed";
                     return (
-                      <div key={phase.id} className="flex items-center flex-1">
-                        <button
-                          type="button"
-                          onClick={() => setSelectedPhaseId(phase.id)}
-                          className={`min-w-[5rem] flex-1 text-left rounded-xl border px-3 py-2.5 transition-all ${
-                            isSelected
-                              ? "border-indigo-400 dark:border-indigo-600 bg-indigo-50 dark:bg-indigo-950/30 shadow-sm"
-                              : "border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:border-gray-300 dark:hover:border-gray-600"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1 mb-1">
-                            <span className={`text-[11px] font-bold ${isSelected ? "text-indigo-700 dark:text-indigo-300" : "text-gray-600 dark:text-gray-400"}`}>
-                              Fase {phase.fase || 1}
-                            </span>
-                            <span className={`w-2 h-2 rounded-full flex-shrink-0 ${ui.dot} ${phaseStatus === "in_progress" ? "animate-pulse" : ""}`} />
-                          </div>
-                          <p className={`text-[10px] font-medium ${ui.text}`}>{ui.label}</p>
-                        </button>
-                      </div>
+                      <button
+                        key={phase.id}
+                        type="button"
+                        onClick={() => setSelectedPhaseId(phase.id)}
+                        className={`inline-flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition-all ${
+                          isSelected
+                            ? "border-indigo-400 dark:border-indigo-600 bg-indigo-50 dark:bg-indigo-950/40 shadow-sm shadow-indigo-500/10"
+                            : "border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800/50 hover:border-indigo-300 dark:hover:border-indigo-700"
+                        }`}
+                      >
+                        <span className={`w-2 h-2 rounded-full flex-shrink-0 ${ui.dot} ${phaseStatus === "in_progress" ? "animate-pulse" : ""}`} />
+                        <span className={`text-xs font-bold ${isSelected ? "text-indigo-700 dark:text-indigo-300" : "text-gray-700 dark:text-gray-300"}`}>
+                          Fase {phase.fase || 1}
+                        </span>
+                        <span className={`text-[10px] font-medium ${ui.text}`}>
+                          {ui.label}
+                        </span>
+                      </button>
                     );
                   })}
                 </div>
-
               </div>
             )}
 
@@ -515,7 +542,7 @@ export default function SampleDetail() {
                 setSelectedStep({ ...step, originalStatus: step.status, newStatus: status });
               }}
               readOnly={
-                selectedPhase?.id !== sample.id
+                selectedPhase?.id !== sample.id || sample.status === "cancelled"
               }
             />
 
@@ -526,12 +553,12 @@ export default function SampleDetail() {
               const canSend = allPassed && sample.status !== "completed" && sample.status !== "cancelled" && selectedPhase?.id === sample.id;
               if (!canSend) return null;
               return (
-                <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-800">
+                <div className="mt-5 pt-4 border-t border-gray-100 dark:border-gray-800">
                   <button
                     type="button"
                     onClick={handleEnviarResultado}
                     disabled={sending}
-                    className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-sm"
+                    className="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-bold text-sm transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20"
                   >
                     {sending
                       ? <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" />
@@ -565,7 +592,6 @@ export default function SampleDetail() {
           onClose={() => setSelectedStep(null)}
           onSave={handleUpdateStep}
           analysts={selectedStep.step_name === "Análisis" ? analysts : []}
-          userRole={user?.role}
         />
       )}
 
@@ -649,11 +675,11 @@ export default function SampleDetail() {
                 </div>
                 <div>
                   <h3 className="font-bold text-gray-900 dark:text-white">Cancelar muestra</h3>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">El ticket quedará cerrado permanentemente</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">El ticket quedará cerrado (el admin puede reactivarlo)</p>
                 </div>
               </div>
               <p className="text-sm text-gray-500 dark:text-gray-400 mb-5 leading-relaxed">
-                ¿Confirmas cancelar <span className="font-mono font-bold text-gray-900 dark:text-white">{sample.codigo_orden || sample.code}</span>? Esta acción no se puede deshacer.
+                ¿Confirmas cancelar <span className="font-mono font-bold text-gray-900 dark:text-white">{sample.codigo_orden || sample.code}</span>?
               </p>
               <div className="flex gap-2">
                 <button onClick={() => setShowCancel(false)} className="flex-1 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 py-2.5 rounded-xl text-sm font-semibold transition-all">Volver</button>
@@ -661,6 +687,38 @@ export default function SampleDetail() {
                   className="flex-1 bg-zinc-700 hover:bg-zinc-600 dark:bg-zinc-700 dark:hover:bg-zinc-600 disabled:opacity-50 text-white py-2.5 rounded-xl text-sm font-bold transition-all flex items-center justify-center gap-2">
                   {cancelling ? <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <Ban size={14} />}
                   Cancelar muestra
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Uncancel / Reactivar */}
+      {showUncancel && (
+        <div className="fixed inset-0 bg-black/50 dark:bg-black/75 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setShowUncancel(false)}>
+          <div className="bg-white dark:bg-gray-900 border border-indigo-200 dark:border-indigo-800/50 rounded-2xl w-full max-w-sm shadow-2xl overflow-hidden" onClick={e => e.stopPropagation()}>
+            <div className="h-1 w-full bg-gradient-to-r from-indigo-500 to-indigo-600" />
+            <div className="p-6">
+              <div className="flex items-center gap-3 mb-4">
+                <div className="w-10 h-10 bg-indigo-100 dark:bg-indigo-950 rounded-xl flex items-center justify-center">
+                  <RotateCcw size={18} className="text-indigo-600 dark:text-indigo-400" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-gray-900 dark:text-white">Reactivar muestra</h3>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Se quitará el estado cancelado</p>
+                </div>
+              </div>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mb-5 leading-relaxed">
+                ¿Reactivar <span className="font-mono font-bold text-gray-900 dark:text-white">{sample.codigo_orden || sample.code}</span>?
+                El estado volverá según el avance de los pasos QC (pendiente, en proceso, etc.).
+              </p>
+              <div className="flex gap-2">
+                <button onClick={() => setShowUncancel(false)} className="flex-1 bg-gray-100 dark:bg-gray-800 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 py-2.5 rounded-xl text-sm font-semibold transition-all">Volver</button>
+                <button onClick={handleUncancel} disabled={uncancelling}
+                  className="flex-1 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white py-2.5 rounded-xl text-sm font-bold transition-all flex items-center justify-center gap-2">
+                  {uncancelling ? <span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : <RotateCcw size={14} />}
+                  Sí, reactivar
                 </button>
               </div>
             </div>

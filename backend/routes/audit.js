@@ -14,7 +14,7 @@ const BASE_FROM = `
 `;
 
 function buildConditions(q) {
-  const { desde, hasta, usuario_id, accion, muestra_id, planta } = q;
+  const { desde, hasta, usuario_id, accion, ticket, muestra_id, planta } = q;
   const conditions = [];
   const params = [];
 
@@ -34,9 +34,11 @@ function buildConditions(q) {
     conditions.push("h.accion = ?");
     params.push(accion);
   }
-  if (muestra_id) {
-    conditions.push("h.muestra_id = ?");
-    params.push(parseInt(muestra_id));
+  // Preferir ticket (compartido entre fases); muestra_id queda por compatibilidad
+  const ticketVal = ticket || muestra_id;
+  if (ticketVal) {
+    conditions.push("COALESCE(NULLIF(m.ticket, 0), m.id) = ?");
+    params.push(parseInt(ticketVal));
   }
   if (planta) {
     conditions.push("r.planta = ?");
@@ -52,37 +54,163 @@ const SELECT_FIELDS = `
     h.estado_anterior, h.estado_nuevo, h.notas, h.realizado_en,
     u.id AS usuario_id, u.nombre AS usuario_nombre, u.rol AS usuario_rol,
     m.codigo AS muestra_codigo,
+    COALESCE(NULLIF(m.ticket, 0), m.id) AS ticket,
+    COALESCE(m.fase, 1) AS fase,
     r.codigo_orden, r.grupo_turno, r.planta,
     r.numero_empleado, r.nombre_empleado, r.apellido_empleado,
     r.codigo_material, r.nombre_material
 `;
 
-// ── Log paginado ──────────────────────────────────────────────────────────
+function mapEntry(r) {
+  return {
+    ...r,
+    ticket: Number(r.ticket) || Number(r.muestra_id),
+    fase: Number(r.fase) || 1,
+  };
+}
+
+function groupEntriesByTicket(entries) {
+  const byTicket = new Map();
+  for (const raw of entries) {
+    const e = mapEntry(raw);
+    const tid = e.ticket;
+    if (!byTicket.has(tid)) {
+      byTicket.set(tid, {
+        ticket: tid,
+        codigo_orden: e.codigo_orden || null,
+        codigo_material: e.codigo_material || null,
+        nombre_material: e.nombre_material || null,
+        planta: e.planta || null,
+        last_at: e.realizado_en,
+        phases: new Map(),
+        entry_count: 0,
+      });
+    }
+    const t = byTicket.get(tid);
+    t.entry_count += 1;
+    if (e.realizado_en && (!t.last_at || String(e.realizado_en) > String(t.last_at))) {
+      t.last_at = e.realizado_en;
+    }
+    if (!t.codigo_orden && e.codigo_orden) t.codigo_orden = e.codigo_orden;
+    if (!t.codigo_material && e.codigo_material) t.codigo_material = e.codigo_material;
+    if (!t.nombre_material && e.nombre_material) t.nombre_material = e.nombre_material;
+    if (!t.planta && e.planta) t.planta = e.planta;
+
+    const fase = e.fase;
+    if (!t.phases.has(fase)) {
+      t.phases.set(fase, {
+        fase,
+        muestra_id: e.muestra_id,
+        muestra_codigo: e.muestra_codigo || null,
+        entries: [],
+      });
+    }
+    const ph = t.phases.get(fase);
+    if (!ph.muestra_codigo && e.muestra_codigo) ph.muestra_codigo = e.muestra_codigo;
+    ph.entries.push(e);
+  }
+
+  return [...byTicket.values()].map(t => ({
+    ticket: t.ticket,
+    codigo_orden: t.codigo_orden,
+    codigo_material: t.codigo_material,
+    nombre_material: t.nombre_material,
+    planta: t.planta,
+    last_at: t.last_at,
+    entry_count: t.entry_count,
+    phases: [...t.phases.values()]
+      .map(ph => ({
+        ...ph,
+        entries: ph.entries.sort((a, b) => String(b.realizado_en).localeCompare(String(a.realizado_en))),
+      }))
+      .sort((a, b) => a.fase - b.fase),
+  })).sort((a, b) => String(b.last_at || "").localeCompare(String(a.last_at || "")));
+}
+
+// ── Log agrupado por ticket + fase (paginado por ticket) ──────────────────
 router.get("/log", async (req, res) => {
   try {
-    const { page = 1, limit = 50 } = req.query;
+    const { page = 1, limit = 20, flat } = req.query;
     const pageNum = Math.max(1, parseInt(page) || 1);
-    const limitNum = Math.min(200, Math.max(1, parseInt(limit) || 50));
-    const offset = (pageNum - 1) * limitNum;
+    const wantFlat = flat === "1" || flat === "true";
 
     const { params, where } = buildConditions(req.query);
 
+    // Vista plana (export / compatibilidad)
+    if (wantFlat) {
+      const limitNum = Math.min(200, Math.max(1, parseInt(limit) || 50));
+      const offset = (pageNum - 1) * limitNum;
+      const [[{ total }]] = await db.execute(
+        `SELECT COUNT(*) AS total ${BASE_FROM} ${where}`,
+        params
+      );
+      const [rows] = await db.execute(
+        `${SELECT_FIELDS} ${BASE_FROM} ${where} ORDER BY h.realizado_en DESC LIMIT ? OFFSET ?`,
+        [...params, limitNum, offset]
+      );
+      return res.json({
+        total: Number(total),
+        page: pageNum,
+        limit: limitNum,
+        pages: Math.ceil(Number(total) / limitNum),
+        entries: rows.map(mapEntry),
+        tickets: [],
+      });
+    }
+
+    const limitNum = Math.min(50, Math.max(1, parseInt(limit) || 20));
+    const offset = (pageNum - 1) * limitNum;
+
+    // Tickets distintos ordenados por última actividad
     const [[{ total }]] = await db.execute(
-      `SELECT COUNT(*) AS total ${BASE_FROM} ${where}`,
+      `SELECT COUNT(DISTINCT COALESCE(NULLIF(m.ticket, 0), m.id)) AS total ${BASE_FROM} ${where}`,
       params
     );
 
-    const [rows] = await db.execute(
-      `${SELECT_FIELDS} ${BASE_FROM} ${where} ORDER BY h.realizado_en DESC LIMIT ? OFFSET ?`,
+    const [ticketRows] = await db.execute(
+      `SELECT COALESCE(NULLIF(m.ticket, 0), m.id) AS ticket,
+              MAX(h.realizado_en) AS last_at
+       ${BASE_FROM} ${where}
+       GROUP BY COALESCE(NULLIF(m.ticket, 0), m.id)
+       ORDER BY last_at DESC
+       LIMIT ? OFFSET ?`,
       [...params, limitNum, offset]
     );
+
+    const ticketIds = ticketRows.map(r => Number(r.ticket)).filter(Boolean);
+    if (ticketIds.length === 0) {
+      return res.json({
+        total: Number(total),
+        page: pageNum,
+        limit: limitNum,
+        pages: Math.ceil(Number(total) / limitNum) || 1,
+        entries: [],
+        tickets: [],
+      });
+    }
+
+    const placeholders = ticketIds.map(() => "?").join(",");
+    const ticketWhere = where
+      ? `${where} AND COALESCE(NULLIF(m.ticket, 0), m.id) IN (${placeholders})`
+      : `WHERE COALESCE(NULLIF(m.ticket, 0), m.id) IN (${placeholders})`;
+
+    const [rows] = await db.execute(
+      `${SELECT_FIELDS} ${BASE_FROM} ${ticketWhere} ORDER BY h.realizado_en DESC`,
+      [...params, ...ticketIds]
+    );
+
+    const tickets = groupEntriesByTicket(rows);
+    // Mantener orden de ticketRows (por last_at)
+    const order = new Map(ticketIds.map((id, i) => [id, i]));
+    tickets.sort((a, b) => (order.get(a.ticket) ?? 0) - (order.get(b.ticket) ?? 0));
 
     res.json({
       total: Number(total),
       page: pageNum,
       limit: limitNum,
-      pages: Math.ceil(Number(total) / limitNum),
-      entries: rows,
+      pages: Math.ceil(Number(total) / limitNum) || 1,
+      entries: rows.map(mapEntry),
+      tickets,
     });
   } catch (e) {
     console.error("audit /log:", e);
@@ -98,7 +226,7 @@ router.get("/log/export", async (req, res) => {
       `${SELECT_FIELDS} ${BASE_FROM} ${where} ORDER BY h.realizado_en DESC LIMIT 5000`,
       params
     );
-    res.json({ entries: rows });
+    res.json({ entries: rows.map(mapEntry) });
   } catch (e) {
     console.error("audit /log/export:", e);
     res.status(500).json({ error: "Error del servidor" });

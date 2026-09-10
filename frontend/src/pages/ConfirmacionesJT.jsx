@@ -138,7 +138,7 @@ export default function ConfirmacionesJT() {
                       onClick={() => navigate(`/samples/${s.id}`)}
                     >
                       <td className="px-4 py-3 whitespace-nowrap">
-                        <span className="font-mono font-black text-sm text-indigo-600 dark:text-indigo-400 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors">#{s.id}</span>
+                        <span className="font-mono font-black text-sm text-indigo-600 dark:text-indigo-400 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors">#{s.ticket || s.id}</span>
                       </td>
                       <td className="px-4 py-3 whitespace-nowrap">
                         <div className="flex items-center gap-1.5">

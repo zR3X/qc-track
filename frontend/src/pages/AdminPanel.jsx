@@ -4,7 +4,8 @@ import {
   Users, ListChecks, Plus, Trash2, Eye, EyeOff, AlertCircle,
   ShieldCheck, Download, ChevronLeft, ChevronRight, ChevronDown, ChevronUp,
   PlusCircle, RefreshCw, Ban, CheckCircle, XCircle, ArrowRight,
-  Filter, X, Activity, Calendar, TrendingDown, FlaskConical, User, Pencil, Check
+  Filter, X, Activity, Calendar, TrendingDown, FlaskConical, User, Pencil, Check,
+  Droplets, Package, Beaker
 } from "lucide-react";
 import { useNavActions } from "../context/NavActionsContext";
 import SearchBar from "../components/SearchBar";
@@ -322,6 +323,7 @@ const ACTION_META = {
   paso_actualizado:                   { label: "Paso actualizado", color: "bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-400 border-blue-300 dark:border-blue-700",                 Icon: RefreshCw },
   reintento_iniciado:                 { label: "Reintento",        color: "bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700",           Icon: RefreshCw },
   muestra_cancelada:                  { label: "Cancelada",        color: "bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-400 border-red-300 dark:border-red-700",                       Icon: Ban },
+  muestra_reactivada:                 { label: "Reactivada",       color: "bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-400 border-indigo-300 dark:border-indigo-700",   Icon: RefreshCw },
   turno_confirmo_aprobacion_analista: { label: "Aprobación JT",   color: "bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700", Icon: CheckCircle },
   turno_confirmo_rechazo_analista:    { label: "Rechazo JT",      color: "bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-400 border-red-300 dark:border-red-700",                       Icon: XCircle },
 };
@@ -378,7 +380,7 @@ function KpiCard({ label, value, sub, color, icon: Icon, loading: isLoading }) {
 
 function exportToCSV(entries) {
   const headers = [
-    "ID", "Ticket", "Acción", "Paso",
+    "ID", "Ticket", "Fase", "Acción", "Paso",
     "Estado anterior", "Estado nuevo",
     "Usuario", "Rol usuario",
     "No. Empleado", "Operador", "Planta", "Turno", "Orden de trabajo",
@@ -387,7 +389,8 @@ function exportToCSV(entries) {
   ];
   const rows = entries.map(e => [
     e.id,
-    e.muestra_id,
+    e.ticket || e.muestra_id,
+    e.fase || 1,
     ACTION_META[e.accion]?.label || e.accion,
     e.nombre_paso || "",
     STATE_LABELS[e.estado_anterior] || e.estado_anterior || "",
@@ -417,30 +420,88 @@ function exportToCSV(entries) {
   URL.revokeObjectURL(url);
 }
 
-const EMPTY_FILTERS = { desde: "", hasta: "", usuario_id: "", accion: "", muestra_id: "", planta: "" };
+const EMPTY_FILTERS = { desde: "", hasta: "", usuario_id: "", accion: "", ticket: "", planta: "" };
+
+function AuditEventRow({ entry }) {
+  const meta = ACTION_META[entry.accion] || {
+    label: entry.accion,
+    color: "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700",
+    Icon: RefreshCw,
+  };
+  const ActionIcon = meta.Icon;
+  const title =
+    entry.accion === "paso_actualizado"
+      ? (entry.nombre_paso || "Paso")
+      : meta.label;
+  const who = entry.usuario_nombre || "Sistema";
+
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-[6.5rem_1fr_auto] gap-x-3 gap-y-1 px-3 py-2 hover:bg-indigo-50/40 dark:hover:bg-indigo-950/20 transition-colors">
+      <time className="text-[10px] tabular-nums text-gray-400 dark:text-gray-500 leading-snug pt-0.5 order-1 sm:order-none">
+        {fmtDateTime(entry.realizado_en)}
+      </time>
+
+      <div className="min-w-0 order-3 sm:order-none">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <span className="text-[12px] font-semibold text-gray-900 dark:text-white leading-tight">
+            {title}
+          </span>
+          {entry.accion === "paso_actualizado" && (
+            <span className="inline-flex items-center gap-1 text-[10px] text-gray-400 dark:text-gray-500">
+              <ActionIcon size={9} />
+              {meta.label}
+            </span>
+          )}
+        </div>
+
+        {(entry.estado_anterior || entry.estado_nuevo) && (
+          <div className="flex items-center gap-1 mt-1 flex-wrap">
+            <StatePill value={entry.estado_anterior} />
+            {entry.estado_anterior && entry.estado_nuevo && (
+              <ArrowRight size={9} className="text-gray-300 dark:text-gray-600 flex-shrink-0" />
+            )}
+            <StatePill value={entry.estado_nuevo} />
+          </div>
+        )}
+
+        {entry.notas && (
+          <p className="mt-1 text-[11px] text-gray-600 dark:text-gray-300 leading-snug border-l-2 border-indigo-200 dark:border-indigo-800 pl-2">
+            {entry.notas}
+          </p>
+        )}
+      </div>
+
+      <div className="text-left sm:text-right flex-shrink-0 pt-0.5 order-2 sm:order-none">
+        <p className="text-[11px] font-medium text-gray-700 dark:text-gray-300 leading-none">{who}</p>
+        {entry.usuario_rol && (
+          <p className="text-[9px] text-gray-400 dark:text-gray-600 capitalize mt-0.5 leading-none">{entry.usuario_rol}</p>
+        )}
+      </div>
+    </div>
+  );
+}
 
 function AuditTab() {
   const [filters,   setFilters]   = useState(EMPTY_FILTERS);
   const [applied,   setApplied]   = useState(EMPTY_FILTERS);
   const [page,      setPage]      = useState(1);
-  const [data,      setData]      = useState({ entries: [], total: 0, pages: 1 });
+  const [data,      setData]      = useState({ tickets: [], total: 0, pages: 1, entries: [] });
   const [stats,     setStats]     = useState(null);
   const [users,     setUsers]     = useState([]);
   const [plantas,   setPlantas]   = useState([]);
   const [loading,   setLoading]   = useState(false);
   const [statsLoad, setStatsLoad] = useState(false);
   const [exporting, setExporting] = useState(false);
-  const [expanded,  setExpanded]  = useState(null);
+  const [openTickets, setOpenTickets] = useState(() => new Set());
+  const [openPhases,  setOpenPhases]  = useState(() => new Set());
   const abortLog   = useRef(null);
   const abortStats = useRef(null);
 
-  // Cargar usuarios y plantas una vez
   useEffect(() => {
     axios.get("/api/audit/users").then(r => setUsers(r.data)).catch(() => {});
     axios.get("/api/audit/plantas").then(r => setPlantas(r.data)).catch(() => {});
   }, []);
 
-  // Cargar KPIs cuando cambian filtros aplicados
   useEffect(() => {
     if (abortStats.current) abortStats.current.abort();
     abortStats.current = new AbortController();
@@ -449,7 +510,7 @@ function AuditTab() {
     if (applied.desde)      p.desde      = applied.desde;
     if (applied.hasta)      p.hasta      = applied.hasta;
     if (applied.usuario_id) p.usuario_id = applied.usuario_id;
-    if (applied.muestra_id) p.muestra_id = applied.muestra_id;
+    if (applied.ticket)     p.ticket     = applied.ticket;
     if (applied.planta)     p.planta     = applied.planta;
     axios.get("/api/audit/stats", { params: p, signal: abortStats.current.signal })
       .then(r => setStats(r.data))
@@ -457,23 +518,36 @@ function AuditTab() {
       .finally(() => setStatsLoad(false));
   }, [applied]);
 
-  // Cargar log cuando cambian filtros o página
   const loadLog = useCallback(async (f, p) => {
     if (abortLog.current) abortLog.current.abort();
     abortLog.current = new AbortController();
     setLoading(true);
     try {
-      const params = { page: p, limit: 50 };
+      const params = { page: p, limit: 20 };
       if (f.desde)      params.desde      = f.desde;
       if (f.hasta)      params.hasta      = f.hasta;
       if (f.usuario_id) params.usuario_id = f.usuario_id;
       if (f.accion)     params.accion     = f.accion;
-      if (f.muestra_id) params.muestra_id = f.muestra_id;
+      if (f.ticket)     params.ticket     = f.ticket;
       if (f.planta)     params.planta     = f.planta;
       const res = await axios.get("/api/audit/log", { params, signal: abortLog.current.signal });
-      setData(res.data);
-      setExpanded(null);
-    } catch (e) {
+      const tickets = res.data.tickets || [];
+      setData({
+        tickets,
+        total: res.data.total || 0,
+        pages: res.data.pages || 1,
+        entries: res.data.entries || [],
+      });
+      // Colapsado por defecto para escanear; si hay filtro de ticket, abrir ese
+      if (f.ticket && tickets.length > 0) {
+        setOpenTickets(new Set(tickets.map(t => t.ticket)));
+        setOpenPhases(new Set(
+          tickets.flatMap(t => (t.phases || []).map(ph => `${t.ticket}:${ph.fase}`))
+        ));
+      } else {
+        setOpenTickets(new Set());
+        setOpenPhases(new Set());
+      }    } catch (e) {
       if (!axios.isCancel(e)) console.error(e);
     } finally { setLoading(false); }
   }, []);
@@ -484,16 +558,35 @@ function AuditTab() {
   const clearFilters = () => { setFilters(EMPTY_FILTERS); setApplied(EMPTY_FILTERS); setPage(1); };
   const activeCount  = Object.values(applied).filter(Boolean).length;
 
+  const toggleTicket = (ticket) => {
+    setOpenTickets(prev => {
+      const next = new Set(prev);
+      if (next.has(ticket)) next.delete(ticket);
+      else next.add(ticket);
+      return next;
+    });
+  };
+
+  const togglePhase = (key) => {
+    setOpenPhases(prev => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
   const handleExport = async () => {
     setExporting(true);
     try {
-      const p = {};
+      const p = { flat: 1, limit: 5000 };
       if (applied.desde)      p.desde      = applied.desde;
       if (applied.hasta)      p.hasta      = applied.hasta;
       if (applied.usuario_id) p.usuario_id = applied.usuario_id;
       if (applied.accion)     p.accion     = applied.accion;
-      if (applied.muestra_id) p.muestra_id = applied.muestra_id;
+      if (applied.ticket)     p.ticket     = applied.ticket;
       if (applied.planta)     p.planta     = applied.planta;
+      // export usa /log/export (plano)
       const res = await axios.get("/api/audit/log/export", { params: p });
       exportToCSV(res.data.entries);
     } catch (e) { console.error(e); }
@@ -521,9 +614,9 @@ function AuditTab() {
           sub="en el período seleccionado"
         />
         <KpiCard
-          label="Muestras involucradas" value={stats?.muestras?.toLocaleString()}
+          label="Tickets involucrados" value={stats?.muestras?.toLocaleString()}
           color="emerald" icon={FlaskConical} loading={statsLoad}
-          sub="tickets distintos"
+          sub="muestras distintas en el log"
         />
       </div>
 
@@ -542,8 +635,8 @@ function AuditTab() {
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mb-3">
           <div className="flex flex-col gap-1">
             <label className="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider">Ticket #</label>
-            <input type="number" min="1" placeholder="ID..." value={filters.muestra_id}
-              onChange={e => setFilters(f => ({ ...f, muestra_id: e.target.value }))} className={inputCls} />
+            <input type="number" min="1" placeholder="ej. 12" value={filters.ticket}
+              onChange={e => setFilters(f => ({ ...f, ticket: e.target.value }))} className={inputCls} />
           </div>
 
           <div className="flex flex-col gap-1">
@@ -606,221 +699,404 @@ function AuditTab() {
       {/* ── Conteo ── */}
       <div className="flex items-center justify-between mb-2 px-1">
         <p className="text-xs text-gray-400 dark:text-gray-500">
-          {loading ? "Cargando..." : `${data.total.toLocaleString()} registros`}
+          {loading
+            ? "Cargando..."
+            : `${data.total.toLocaleString()} ticket${data.total === 1 ? "" : "s"} · clic para ver historial por fase`}
         </p>
         {data.pages > 1 && (
           <p className="text-xs text-gray-400 dark:text-gray-500">Página {page} de {data.pages}</p>
         )}
       </div>
 
-      {/* ── Tabla ── */}
+      {/* ── Lista agrupada Ticket → Fase → Historial ── */}
+      <div className={`space-y-2 ${loading ? "opacity-60" : ""}`}>
+        {loading && data.tickets.length === 0 ? (
+          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl py-16 text-center text-gray-400 dark:text-gray-600">
+            <span className="inline-block w-5 h-5 border-2 border-gray-200 dark:border-gray-700 border-t-indigo-500 rounded-full animate-spin mb-2" />
+            <p className="text-sm">Cargando historial…</p>
+          </div>
+        ) : data.tickets.length === 0 ? (
+          <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl py-16 text-center text-sm text-gray-400 dark:text-gray-600">
+            Sin registros para los filtros seleccionados
+          </div>
+        ) : data.tickets.map(ticket => {
+          const isOpen = openTickets.has(ticket.ticket);
+          const phaseCount = ticket.phases?.length || 0;
+          return (
+            <article
+              key={ticket.ticket}
+              className={`bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden border-l-4 ${
+                isOpen ? "border-l-indigo-500" : "border-l-gray-200 dark:border-l-gray-700"
+              }`}
+            >
+              {/* Cabecera ticket — bitácora densa */}
+              <button
+                type="button"
+                onClick={() => {
+                  const willOpen = !isOpen;
+                  toggleTicket(ticket.ticket);
+                  if (willOpen) {
+                    setOpenPhases(prev => {
+                      const next = new Set(prev);
+                      (ticket.phases || []).forEach(ph => next.add(`${ticket.ticket}:${ph.fase}`));
+                      return next;
+                    });
+                  }
+                }}
+                className="w-full flex items-center gap-3 px-3.5 py-2.5 text-left hover:bg-gray-50/80 dark:hover:bg-gray-800/40 transition-colors"
+              >
+                <span className={`flex-shrink-0 ${isOpen ? "text-indigo-500" : "text-gray-400"}`}>
+                  {isOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                </span>
+
+                <span className="font-mono font-black text-lg text-indigo-600 dark:text-indigo-400 leading-none tracking-tight flex-shrink-0">
+                  #{ticket.ticket}
+                </span>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-2 min-w-0">
+                    {ticket.codigo_orden && (
+                      <span className="font-mono text-xs font-bold text-gray-800 dark:text-gray-200 truncate">
+                        {ticket.codigo_orden}
+                      </span>
+                    )}
+                    {ticket.planta && (
+                      <span className="text-[10px] font-semibold uppercase tracking-[0.12em] text-gray-400 dark:text-gray-500 flex-shrink-0">
+                        {ticket.planta}
+                      </span>
+                    )}
+                  </div>
+                  {(ticket.nombre_material || ticket.codigo_material) && (
+                    <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate leading-tight mt-0.5">
+                      {ticket.nombre_material || "—"}
+                      {ticket.codigo_material ? (
+                        <span className="font-mono text-gray-400 dark:text-gray-500"> · {ticket.codigo_material}</span>
+                      ) : null}
+                    </p>
+                  )}
+                </div>
+
+                <div className="hidden sm:flex items-center gap-2 flex-shrink-0">
+                  <span className="text-[10px] tabular-nums text-gray-400 dark:text-gray-500">
+                    {fmtDateTime(ticket.last_at)}
+                  </span>
+                  <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 px-1.5 py-0.5 rounded">
+                    {phaseCount}F
+                  </span>
+                  <span className="text-[10px] font-semibold text-gray-500 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 px-1.5 py-0.5 rounded">
+                    {ticket.entry_count}
+                  </span>
+                </div>
+              </button>
+
+              {/* Fases + timeline */}
+              {isOpen && (
+                <div className="border-t border-gray-100 dark:border-gray-800">
+                  {(ticket.phases || []).map((ph, idx) => {
+                    const phaseKey = `${ticket.ticket}:${ph.fase}`;
+                    const phaseOpen = openPhases.has(phaseKey);
+                    return (
+                      <section
+                        key={phaseKey}
+                        className={idx > 0 ? "border-t border-gray-100 dark:border-gray-800" : ""}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => togglePhase(phaseKey)}
+                          className="w-full flex items-center gap-2 px-3.5 py-2 bg-gray-50/90 dark:bg-gray-800/50 text-left hover:bg-gray-100/80 dark:hover:bg-gray-800 transition-colors"
+                        >
+                          {phaseOpen
+                            ? <ChevronUp size={12} className="text-indigo-500 flex-shrink-0" />
+                            : <ChevronDown size={12} className="text-gray-400 flex-shrink-0" />}
+                          <span className="text-[11px] font-black uppercase tracking-[0.14em] text-gray-700 dark:text-gray-200">
+                            Fase {ph.fase}
+                          </span>
+                          {ph.muestra_codigo && (
+                            <span className="text-[10px] font-mono text-gray-400 dark:text-gray-500">
+                              {ph.muestra_codigo}
+                            </span>
+                          )}
+                          <span className="ml-auto text-[10px] font-semibold text-gray-400 dark:text-gray-500">
+                            {ph.entries.length} evento{ph.entries.length === 1 ? "" : "s"}
+                          </span>
+                        </button>
+
+                        {phaseOpen && (
+                          <div className="divide-y divide-gray-100 dark:divide-gray-800/80">
+                            {ph.entries.map(entry => (
+                              <AuditEventRow key={entry.id} entry={entry} />
+                            ))}
+                          </div>
+                        )}                      </section>
+                    );
+                  })}
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </div>
+
+      {/* Paginación por tickets */}
+      {data.pages > 1 && (
+        <div className="flex items-center justify-between mt-3 px-1">
+          <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}
+            className="flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-all px-2 py-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800">
+            <ChevronLeft size={13} /> Anterior
+          </button>
+
+          <div className="flex items-center gap-1">
+            {Array.from({ length: Math.min(7, data.pages) }, (_, i) => {
+              let p;
+              if (data.pages <= 7)           p = i + 1;
+              else if (page <= 4)            p = i + 1;
+              else if (page >= data.pages - 3) p = data.pages - 6 + i;
+              else                           p = page - 3 + i;
+              return (
+                <button key={p} onClick={() => setPage(p)}
+                  className={`w-6 h-6 rounded text-[11px] font-medium transition-all
+                    ${p === page
+                      ? "bg-indigo-600 text-white"
+                      : "text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-700 dark:hover:text-gray-300"}`}>
+                  {p}
+                </button>
+              );
+            })}
+          </div>
+
+          <button onClick={() => setPage(p => Math.min(data.pages, p + 1))} disabled={page === data.pages}
+            className="flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-all px-2 py-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800">
+            Siguiente <ChevronRight size={13} />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ─── OTRAS MUESTRAS (Tanques / MP / Análisis varios) ───────────────────────────
+const OTHER_TIPOS = [
+  { id: "tanques", label: "Tanques", endpoint: "/api/tanques", Icon: Droplets },
+  { id: "mp", label: "Materias primas", endpoint: "/api/materias-primas", Icon: Package },
+  { id: "av", label: "Análisis varios", endpoint: "/api/analisis-varios", Icon: Beaker },
+];
+
+const OTHER_ESTADOS = [
+  { value: "pendiente", label: "Pendiente" },
+  { value: "en_proceso", label: "En proceso" },
+  { value: "completada", label: "Completada" },
+  { value: "rechazada", label: "Rechazada" },
+  { value: "cancelada", label: "Cancelada" },
+];
+
+const OTHER_ESTADO_CLS = {
+  pendiente:  "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-300 border-gray-200 dark:border-gray-700",
+  en_proceso: "bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800",
+  completada: "bg-green-50 dark:bg-green-950/40 text-green-700 dark:text-green-300 border-green-200 dark:border-green-800",
+  rechazada:  "bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800",
+  cancelada:  "bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700",
+};
+
+function OtherSamplesTab({ listSearch = "" }) {
+  const [tipo, setTipo] = useState("tanques");
+  const [estadoFilter, setEstadoFilter] = useState("");
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [savingId, setSavingId] = useState(null);
+  const [error, setError] = useState("");
+  const abortRef = useRef(null);
+
+  const cfg = OTHER_TIPOS.find(t => t.id === tipo) || OTHER_TIPOS[0];
+
+  const load = useCallback(async () => {
+    if (abortRef.current) abortRef.current.abort();
+    abortRef.current = new AbortController();
+    setLoading(true);
+    setError("");
+    try {
+      const params = { limit: 300 };
+      if (estadoFilter) params.estado = estadoFilter;
+      if (listSearch.trim()) params.q = listSearch.trim();
+      const res = await axios.get(cfg.endpoint, { params, signal: abortRef.current.signal });
+      setRows(Array.isArray(res.data) ? res.data : []);
+    } catch (e) {
+      if (!axios.isCancel(e)) {
+        setError("No se pudo cargar la lista");
+        setRows([]);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [cfg.endpoint, estadoFilter, listSearch]);
+
+  useEffect(() => { load(); }, [load]);
+
+  const updateEstado = async (id, estado) => {
+    setSavingId(id);
+    setError("");
+    try {
+      const res = await axios.put(`${cfg.endpoint}/${id}`, { estado });
+      setRows(prev => prev.map(r => (r.id === id ? res.data : r)));
+    } catch (e) {
+      setError(e.response?.data?.error || "No se pudo actualizar el estado");
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const cancelRow = async (id) => {
+    if (!window.confirm("¿Cancelar este registro? Pasará a estado cancelada.")) return;
+    setSavingId(id);
+    setError("");
+    try {
+      await axios.delete(`${cfg.endpoint}/${id}`);
+      setRows(prev => prev.map(r => (r.id === id ? { ...r, estado: "cancelada" } : r)));
+    } catch (e) {
+      setError(e.response?.data?.error || "No se pudo cancelar");
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const titleFor = (row) => {
+    if (tipo === "tanques") return row.tanque || "—";
+    if (tipo === "mp") return row.nombre_material || row.codigo_material || row.lote || "—";
+    return row.material || "—";
+  };
+
+  const subFor = (row) => {
+    if (tipo === "tanques") return [row.planta, row.codigo].filter(Boolean).join(" · ");
+    if (tipo === "mp") return [row.tipo, row.lote, row.codigo].filter(Boolean).join(" · ");
+    return [row.codigo, row.parametros].filter(Boolean).join(" · ");
+  };
+
+  const operador = (row) =>
+    [row.nombre_empleado, row.apellido_empleado].filter(Boolean).join(" ") || row.numero_empleado || "—";
+
+  return (
+    <div>
+      <div className="flex flex-wrap items-center gap-2 mb-4">
+        {OTHER_TIPOS.map(({ id, label, Icon }) => (
+          <button
+            key={id}
+            type="button"
+            onClick={() => setTipo(id)}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-all ${
+              tipo === id
+                ? "bg-indigo-600 border-indigo-500 text-white"
+                : "bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800 text-gray-500 dark:text-gray-400 hover:border-gray-300 dark:hover:border-gray-700"
+            }`}
+          >
+            <Icon size={13} />
+            {label}
+          </button>
+        ))}
+
+        <div className="ml-auto flex items-center gap-2">
+          <select
+            value={estadoFilter}
+            onChange={e => setEstadoFilter(e.target.value)}
+            className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 text-gray-700 dark:text-gray-300 rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-indigo-500"
+          >
+            <option value="">Todos los estados</option>
+            {OTHER_ESTADOS.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+          </select>
+          <button
+            type="button"
+            onClick={load}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-gray-200 dark:border-gray-800 text-gray-500 hover:text-indigo-600 hover:border-indigo-300 dark:hover:border-indigo-700 transition-all"
+            title="Actualizar"
+          >
+            <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="mb-3 flex items-center gap-2 text-sm text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900 rounded-lg px-3 py-2">
+          <AlertCircle size={14} /> {error}
+        </div>
+      )}
+
       <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-xs">
+          <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-gray-100 dark:border-gray-800">
-                <th className="px-4 py-3 text-left text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500 w-[130px]">Fecha</th>
-                <th className="px-4 py-3 text-left text-[10px] font-semibold uppercase tracking-wider text-indigo-500 w-[110px]">Ticket</th>
-                <th className="px-4 py-3 text-left text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">Acción</th>
-                <th className="px-4 py-3 text-left text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500 hidden md:table-cell">Paso</th>
-                <th className="px-4 py-3 text-left text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500 hidden sm:table-cell">Estado</th>
-                <th className="px-4 py-3 text-left text-[10px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">Usuario</th>
-                <th className="px-3 py-3 w-8" />
+              <tr className="border-b border-gray-100 dark:border-gray-800 text-[10px] uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                <th className="px-4 py-2.5 text-left font-semibold">Código</th>
+                <th className="px-4 py-2.5 text-left font-semibold">Detalle</th>
+                <th className="px-4 py-2.5 text-left font-semibold">Operador</th>
+                <th className="px-4 py-2.5 text-left font-semibold">Turno</th>
+                <th className="px-4 py-2.5 text-left font-semibold">Creado</th>
+                <th className="px-4 py-2.5 text-left font-semibold">Estado</th>
+                <th className="px-3 py-2.5 text-right font-semibold">Acciones</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-gray-50 dark:divide-gray-800/60">
-              {loading && data.entries.length === 0 ? (
+              {loading && rows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-16 text-center text-gray-400 dark:text-gray-600">
+                  <td colSpan={7} className="py-14 text-center text-gray-400 dark:text-gray-600">
                     <span className="inline-block w-5 h-5 border-2 border-gray-200 dark:border-gray-700 border-t-indigo-500 rounded-full animate-spin mb-2" />
-                    <p className="text-sm">Cargando registros...</p>
+                    <p className="text-sm">Cargando…</p>
                   </td>
                 </tr>
-              ) : data.entries.length === 0 ? (
+              ) : rows.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="py-16 text-center text-sm text-gray-400 dark:text-gray-600">
-                    Sin registros para los filtros seleccionados
+                  <td colSpan={7} className="py-14 text-center text-sm text-gray-400 dark:text-gray-600">
+                    Sin registros
                   </td>
                 </tr>
-              ) : data.entries.map(entry => {
-                const meta = ACTION_META[entry.accion] || { label: entry.accion, color: "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400 border-gray-200 dark:border-gray-700", Icon: RefreshCw };
-                const ActionIcon = meta.Icon;
-                const isExpanded = expanded === entry.id;
-
-                // ¿Tiene datos extra para mostrar?
-                const hasContext = entry.nombre_empleado || entry.apellido_empleado ||
-                                   entry.planta || entry.grupo_turno || entry.codigo_orden ||
-                                   entry.codigo_material || entry.notas;
-
-                return (
-                  <>
-                    <tr key={entry.id}
-                      className={`transition-colors ${loading ? "opacity-50" : ""} ${isExpanded ? "bg-indigo-50/40 dark:bg-indigo-950/10" : "hover:bg-gray-50 dark:hover:bg-gray-800/40"}`}>
-
-                      {/* Fecha */}
-                      <td className="px-4 py-3 text-[11px] text-gray-400 dark:text-gray-500 whitespace-nowrap">
-                        {fmtDateTime(entry.realizado_en)}
-                      </td>
-
-                      {/* Ticket + Material */}
-                      <td className="px-4 py-3">
-                        <span className="font-mono font-black text-sm text-indigo-600 dark:text-indigo-400">
-                          #{entry.muestra_id}
-                        </span>
-                        {entry.codigo_material && (
-                          <p className="text-[10px] font-mono text-gray-500 dark:text-gray-400 leading-none mt-0.5">
-                            {entry.codigo_material}
-                          </p>
-                        )}
-                        {entry.nombre_material && (
-                          <p className="text-[10px] text-gray-400 dark:text-gray-500 leading-tight mt-0.5 max-w-[100px] truncate" title={entry.nombre_material}>
-                            {entry.nombre_material}
-                          </p>
-                        )}
-                      </td>
-
-                      {/* Acción */}
-                      <td className="px-4 py-3">
-                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border ${meta.color}`}>
-                          <ActionIcon size={9} />
-                          {meta.label}
-                        </span>
-                      </td>
-
-                      {/* Paso */}
-                      <td className="px-4 py-3 hidden md:table-cell text-gray-600 dark:text-gray-400">
-                        {entry.nombre_paso || <span className="text-gray-300 dark:text-gray-700">—</span>}
-                      </td>
-
-                      {/* Estado ant → nuevo */}
-                      <td className="px-4 py-3 hidden sm:table-cell">
-                        {entry.estado_anterior || entry.estado_nuevo ? (
-                          <div className="flex items-center gap-1 flex-wrap">
-                            <StatePill value={entry.estado_anterior} />
-                            {entry.estado_anterior && entry.estado_nuevo && (
-                              <ArrowRight size={9} className="text-gray-300 dark:text-gray-700 flex-shrink-0" />
-                            )}
-                            <StatePill value={entry.estado_nuevo} />
-                          </div>
-                        ) : <span className="text-gray-300 dark:text-gray-700">—</span>}
-                      </td>
-
-                      {/* Usuario */}
-                      <td className="px-4 py-3">
-                        {entry.usuario_nombre ? (
-                          <div>
-                            <p className="font-medium text-gray-800 dark:text-gray-200 text-[11px]">{entry.usuario_nombre}</p>
-                            <p className="text-[10px] text-gray-400 dark:text-gray-600 capitalize">{entry.usuario_rol}</p>
-                          </div>
-                        ) : (
-                          <span className="text-[10px] text-gray-300 dark:text-gray-700">Sistema</span>
-                        )}
-                      </td>
-
-                      {/* Expand toggle */}
-                      <td className="px-3 py-3">
-                        {hasContext && (
-                          <button
-                            onClick={() => setExpanded(isExpanded ? null : entry.id)}
-                            className={`p-1 rounded-md transition-all ${isExpanded
-                              ? "bg-indigo-100 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-400"
-                              : "text-gray-300 dark:text-gray-700 hover:text-gray-500 dark:hover:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800"}`}>
-                            {isExpanded ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-
-                    {/* Fila expandida */}
-                    {isExpanded && (
-                      <tr key={`${entry.id}-expand`} className="bg-indigo-50/30 dark:bg-indigo-950/10">
-                        <td colSpan={7} className="px-6 py-4 border-b border-indigo-100 dark:border-indigo-900/20">
-                          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-x-8 gap-y-3">
-
-                            {(entry.nombre_empleado || entry.apellido_empleado) && (
-                              <div>
-                                <p className="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-0.5 flex items-center gap-1">
-                                  <User size={9} /> Operador
-                                </p>
-                                <p className="text-xs font-semibold text-gray-800 dark:text-gray-200">
-                                  {[entry.nombre_empleado, entry.apellido_empleado].filter(Boolean).join(" ")}
-                                </p>
-                              </div>
-                            )}
-
-                            {entry.planta && (
-                              <div>
-                                <p className="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-0.5">Planta</p>
-                                <p className="text-xs font-semibold text-gray-800 dark:text-gray-200">{entry.planta}</p>
-                              </div>
-                            )}
-
-                            {entry.grupo_turno && (
-                              <div>
-                                <p className="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-0.5">Turno</p>
-                                <p className="text-xs font-semibold text-gray-800 dark:text-gray-200">{entry.grupo_turno}</p>
-                              </div>
-                            )}
-
-                            {entry.codigo_orden && (
-                              <div>
-                                <p className="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-0.5">Orden de trabajo</p>
-                                <p className="text-xs font-mono font-semibold text-gray-800 dark:text-gray-200">{entry.codigo_orden}</p>
-                              </div>
-                            )}
-
-                            {entry.notas && (
-                              <div className="col-span-2 sm:col-span-3 lg:col-span-4">
-                                <p className="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-0.5">Notas</p>
-                                <p className="text-xs text-gray-700 dark:text-gray-300 italic bg-white dark:bg-gray-800/60 rounded-lg px-3 py-2 border border-gray-100 dark:border-gray-700">
-                                  "{entry.notas}"
-                                </p>
-                              </div>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
+              ) : rows.map(row => (
+                <tr key={row.id} className={`hover:bg-gray-50 dark:hover:bg-gray-800/40 ${savingId === row.id ? "opacity-60" : ""}`}>
+                  <td className="px-4 py-3 whitespace-nowrap">
+                    <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400">{row.codigo}</span>
+                  </td>
+                  <td className="px-4 py-3 min-w-[160px]">
+                    <p className="font-semibold text-gray-800 dark:text-gray-200 leading-tight">{titleFor(row)}</p>
+                    <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5 truncate max-w-[240px]" title={subFor(row)}>{subFor(row)}</p>
+                  </td>
+                  <td className="px-4 py-3 whitespace-nowrap text-xs text-gray-600 dark:text-gray-300">
+                    {operador(row)}
+                  </td>
+                  <td className="px-4 py-3 whitespace-nowrap">
+                    {row.grupo_turno
+                      ? <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-300">{String(row.grupo_turno).toUpperCase()}</span>
+                      : <span className="text-gray-300">—</span>}
+                  </td>
+                  <td className="px-4 py-3 whitespace-nowrap text-[11px] text-gray-400 dark:text-gray-500">
+                    {fmtDateTime(row.creado_en)}
+                  </td>
+                  <td className="px-4 py-3 whitespace-nowrap">
+                    <select
+                      value={row.estado || "pendiente"}
+                      disabled={savingId === row.id}
+                      onChange={e => updateEstado(row.id, e.target.value)}
+                      className={`text-[11px] font-semibold rounded-lg border px-2 py-1 focus:outline-none focus:border-indigo-500 ${OTHER_ESTADO_CLS[row.estado] || OTHER_ESTADO_CLS.pendiente}`}
+                    >
+                      {OTHER_ESTADOS.map(s => <option key={s.value} value={s.value}>{s.label}</option>)}
+                    </select>
+                  </td>
+                  <td className="px-3 py-3 text-right">
+                    {row.estado !== "cancelada" && (
+                      <button
+                        type="button"
+                        title="Cancelar"
+                        disabled={savingId === row.id}
+                        onClick={() => cancelRow(row.id)}
+                        className="p-1.5 rounded-lg text-gray-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all"
+                      >
+                        <Ban size={14} />
+                      </button>
                     )}
-                  </>
-                );
-              })}
+                  </td>
+                </tr>
+              ))}
             </tbody>
           </table>
         </div>
-
-        {/* Paginación */}
-        {data.pages > 1 && (
-          <div className="flex items-center justify-between px-4 py-3 border-t border-gray-100 dark:border-gray-800">
-            <button onClick={() => setPage(p => Math.max(1, p - 1))} disabled={page === 1}
-              className="flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-all px-2 py-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800">
-              <ChevronLeft size={13} /> Anterior
-            </button>
-
-            <div className="flex items-center gap-1">
-              {Array.from({ length: Math.min(7, data.pages) }, (_, i) => {
-                let p;
-                if (data.pages <= 7)           p = i + 1;
-                else if (page <= 4)            p = i + 1;
-                else if (page >= data.pages - 3) p = data.pages - 6 + i;
-                else                           p = page - 3 + i;
-                return (
-                  <button key={p} onClick={() => setPage(p)}
-                    className={`w-6 h-6 rounded text-[11px] font-medium transition-all
-                      ${p === page
-                        ? "bg-indigo-600 text-white"
-                        : "text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-700 dark:hover:text-gray-300"}`}>
-                    {p}
-                  </button>
-                );
-              })}
-            </div>
-
-            <button onClick={() => setPage(p => Math.min(data.pages, p + 1))} disabled={page === data.pages}
-              className="flex items-center gap-1 text-xs text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-white disabled:opacity-30 disabled:cursor-not-allowed transition-all px-2 py-1 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800">
-              Siguiente <ChevronRight size={13} />
-            </button>
-          </div>
-        )}
+        <div className="px-4 py-2.5 border-t border-gray-100 dark:border-gray-800 text-[11px] text-gray-400 dark:text-gray-500">
+          {rows.length} registro{rows.length === 1 ? "" : "s"} · {cfg.label}
+        </div>
       </div>
     </div>
   );
@@ -844,7 +1120,11 @@ export default function AdminPanel() {
     } else {
       setNavCenter(
         <SearchBar
-          placeholder="Buscar usuario, rol o paso QC..."
+          placeholder={
+            tab === "otros"
+              ? "Buscar código, material, lote, operador..."
+              : "Buscar usuario, rol o paso QC..."
+          }
           onFilterChange={handleFilterChange}
           showStatusFilter={false}
           showPlantaFilter={false}
@@ -859,12 +1139,14 @@ export default function AdminPanel() {
       <div className="flex gap-2 mb-4 flex-wrap">
         <TabButton active={tab === "users"}  onClick={() => setTab("users")}  icon={Users}       label="Usuarios" />
         <TabButton active={tab === "steps"}  onClick={() => setTab("steps")}  icon={ListChecks}  label="Pasos QC" />
+        <TabButton active={tab === "otros"}  onClick={() => setTab("otros")}  icon={Package}     label="Otras muestras" />
         <TabButton active={tab === "audit"}  onClick={() => setTab("audit")}  icon={ShieldCheck} label="Auditoría" />
       </div>
 
       <div className="animate-fade-in">
         {tab === "users" && <div className="max-w-2xl"><UsersTab listSearch={listSearch} /></div>}
         {tab === "steps" && <div className="max-w-2xl"><StepsTab listSearch={listSearch} /></div>}
+        {tab === "otros" && <OtherSamplesTab listSearch={listSearch} />}
         {tab === "audit" && <AuditTab />}
       </div>
     </div>

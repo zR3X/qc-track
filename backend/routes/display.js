@@ -9,6 +9,7 @@ router.get("/samples", async (req, res) => {
     const [rows] = await db.execute(`
       SELECT
         m.id,
+        m.ticket,
         m.nombre_producto,
         m.lote,
         m.estado,
@@ -20,6 +21,13 @@ router.get("/samples", async (req, res) => {
         r.planta,
         r.grupo_turno,
         u.nombre AS analista_nombre,
+        (
+          SELECT COUNT(*)
+          FROM chat_messages cm
+          WHERE cm.muestra_id = m.id
+            AND cm.sender_role = 'operator'
+            AND cm.leido = 0
+        ) AS unread_chat,
         (
           SELECT tp2.nombre
           FROM pasos_muestra pm2
@@ -64,8 +72,10 @@ router.get("/samples", async (req, res) => {
 
     res.json(rows.map(r => ({
       id:           r.id,
+      ticket:       r.ticket || r.id,
       product:      r.nombre_material || r.nombre_producto || "—",
       batch:        r.lote            || null,
+      material_code: r.codigo_material || r.lote || null,
       status:       r.estado,
       current_step: r.paso_activo     || r.ultimo_paso || null,
       step_color:   r.paso_color      || null,
@@ -73,6 +83,7 @@ router.get("/samples", async (req, res) => {
       plant:        r.planta          || null,
       shift:        r.grupo_turno     || null,
       analyst:      r.analista_nombre || null,
+      unread_chat:  Number(r.unread_chat) || 0,
       updated_at:   r.actualizado_en,
       created_at:   r.creado_en,
     })));

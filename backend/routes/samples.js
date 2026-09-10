@@ -47,6 +47,7 @@ function toApiSample(r) {
     status:          STATUS_MUESTRA[r.estado] || r.estado,
     attempt:         r.intento,
     fase:            r.fase || 1,
+    ticket:          r.ticket || r.id,
     assigned_to:     r.asignado_a,
     created_by:      r.creado_por,
     created_at:      r.creado_en,
@@ -57,6 +58,8 @@ function toApiSample(r) {
     approval_result: r.aprobacion_resultado || null,
     approved_by:    r.aprobado_por     || null,
     approved_at:     r.aprobado_en     || null,
+    confirmado_operador: !!r.confirmado_operador,
+    confirmado_en:   r.confirmado_en   || null,
     // Campos de Registo_ccr
     codigo_orden:    r.codigo_orden    || null,
     grupo_turno:     r.grupo_turno     || null,
@@ -288,7 +291,7 @@ const params = [];
       query += " AND MATCH(m.nombre_producto, m.lote, m.codigo) AGAINST(? IN BOOLEAN MODE)";
       params.push(`${search}*`);
     }
-    query += " ORDER BY m.creado_en DESC";
+    query += " ORDER BY COALESCE(m.actualizado_en, m.creado_en) DESC, m.id DESC";
 
     const [samples] = await db.execute(query, params);
     const stepsMap = await getStepsForSamples(samples.map(s => s.id));
@@ -810,6 +813,50 @@ router.post("/:id/cancel", authMiddleware(["admin", "analyst"]), async (req, res
 
     res.json({ success: true });
   } catch (e) {
+    res.status(500).json({ error: "Error del servidor" });
+  }
+});
+
+// ── REACTIVAR / DESCANCELAR muestra (solo admin) ───────────────────────────
+router.post("/:id/uncancel", authMiddleware(["admin"]), async (req, res) => {
+  try {
+    const [[sample]] = await db.execute("SELECT * FROM muestras WHERE id=?", [req.params.id]);
+    if (!sample) return res.status(404).json({ error: "Muestra no encontrada" });
+    if (sample.estado !== "cancelada") {
+      return res.status(400).json({ error: "La muestra no está cancelada" });
+    }
+
+    // Recalcular estado según los pasos actuales (no se tocaron al cancelar)
+    const [allSteps] = await db.execute(
+      "SELECT estado FROM pasos_muestra WHERE muestra_id=?",
+      [req.params.id]
+    );
+    const estados = allSteps.map(s => s.estado);
+    let estadoMuestra = "pendiente";
+    if (estados.some(s => s === "fallido")) {
+      estadoMuestra = "rechazada";
+    } else if (estados.length > 0 && estados.every(s => s === "aprobado" || s === "omitido")) {
+      estadoMuestra = "completada";
+    } else if (estados.some(s => s !== "pendiente")) {
+      estadoMuestra = "en_proceso";
+    }
+
+    await db.execute(
+      "UPDATE muestras SET estado=?, actualizado_en=CURRENT_TIMESTAMP WHERE id=?",
+      [estadoMuestra, req.params.id]
+    );
+    await db.execute(
+      "INSERT INTO historial_muestras (muestra_id, accion, estado_anterior, estado_nuevo, realizado_por, realizado_en) VALUES (?,?,?,?,?,?)",
+      [req.params.id, "muestra_reactivada", "cancelada", estadoMuestra, req.user.id, nowUTC()]
+    );
+
+    const newStatus = STATUS_MUESTRA[estadoMuestra] || estadoMuestra;
+    const io = req.app.get("io");
+    if (io) io.emit("sample-status-changed", { id: Number(req.params.id), status: newStatus });
+
+    res.json({ success: true, status: newStatus });
+  } catch (e) {
+    console.error("uncancel:", e);
     res.status(500).json({ error: "Error del servidor" });
   }
 });

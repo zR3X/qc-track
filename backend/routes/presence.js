@@ -5,12 +5,25 @@ const router = express.Router();
 const heartbeats = new Map();
 const TIMEOUT_MS = 2 * 60 * 1000; // 2 minutos sin ping → offline
 
+function normalizePlant(name = "") {
+  return String(name)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toUpperCase()
+    .trim();
+}
+
 // POST /api/presence/:planta  — llamado por la página pública cada 30s
 router.post("/:planta", (req, res) => {
-  const plant = decodeURIComponent(req.params.planta).toUpperCase().trim();
+  const plant = normalizePlant(decodeURIComponent(req.params.planta || ""));
   if (!plant) return res.status(400).json({ error: "planta requerida" });
-  heartbeats.set(plant, { plant, lastSeen: Date.now() });
-  res.json({ ok: true, plant, lastSeen: heartbeats.get(plant).lastSeen });
+  const lastSeen = Date.now();
+  heartbeats.set(plant, { plant, lastSeen });
+  const io = req.app.get("io");
+  if (io) {
+    io.emit("presence-updated", { plant, online: true, lastSeen });
+  }
+  res.json({ ok: true, plant, lastSeen });
 });
 
 // GET /api/presence  — retorna todas las plantas con su estado online/offline
@@ -28,3 +41,4 @@ router.get("/", (req, res) => {
 });
 
 module.exports = router;
+module.exports.normalizePlant = normalizePlant;

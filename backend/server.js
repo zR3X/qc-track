@@ -1,6 +1,7 @@
 require("dotenv").config();
 const express = require("express");
 const http = require("http");
+const path = require("path");
 const { Server } = require("socket.io");
 const cors = require("cors");
 const db = require("./db");
@@ -83,6 +84,59 @@ db.execute("ALTER TABLE muestras ADD COLUMN fase INT NOT NULL DEFAULT 1")
 db.execute("ALTER TABLE Registo_ccr MODIFY COLUMN grupo_turno VARCHAR(20) NOT NULL")
   .catch(() => {});
 
+// Columnas de confirmación del operador (botón "Confirmar" en vista pública)
+db.execute("ALTER TABLE muestras ADD COLUMN confirmado_operador TINYINT(1) NOT NULL DEFAULT 0")
+  .catch(e => {
+    const msg = String(e.message || "");
+    const dup = e.errno === 1060 || e.code === "ER_DUP_FIELDNAME" || msg.includes("Duplicate column name") || msg.includes("already exists");
+    if (!dup) console.error("Migración confirmado_operador:", e.code || e.errno, msg);
+  });
+db.execute("ALTER TABLE muestras ADD COLUMN confirmado_en DATETIME NULL DEFAULT NULL")
+  .catch(e => {
+    const msg = String(e.message || "");
+    const dup = e.errno === 1060 || e.code === "ER_DUP_FIELDNAME" || msg.includes("Duplicate column name") || msg.includes("already exists");
+    if (!dup) console.error("Migración confirmado_en:", e.code || e.errno, msg);
+  });
+
+// Columna ticket: número de ticket compartido entre todas las fases de una misma orden
+db.execute("ALTER TABLE muestras ADD COLUMN ticket INT NULL")
+  .then(async () => {
+    // Reparar tickets huérfanos (apuntan a un id que no existe) → usar el id de la muestra
+    try {
+      const [orphans] = await db.execute(
+        "SELECT id, ticket FROM muestras WHERE ticket IS NOT NULL AND ticket != 0 AND ticket != id"
+      );
+      for (const row of orphans) {
+        const [[exists]] = await db.execute("SELECT id FROM muestras WHERE id = ? LIMIT 1", [row.ticket]);
+        if (!exists) {
+          await db.execute("UPDATE muestras SET ticket = id WHERE id = ?", [row.id]);
+          console.log(`Ticket huérfano reparado: muestra ${row.id} (era ${row.ticket})`);
+        }
+      }
+    } catch (e) {
+      console.error("Reparación ticket:", e.message);
+    }
+  })
+  .catch(e => {
+    const msg = String(e.message || "");
+    const dup = e.errno === 1060 || e.code === "ER_DUP_FIELDNAME" || msg.includes("Duplicate column name") || msg.includes("already exists");
+    if (!dup) console.error("Migración ticket:", e.code || e.errno, msg);
+    // Si la columna ya existe, igual intentar la reparación
+    else {
+      db.execute("SELECT id, ticket FROM muestras WHERE ticket IS NOT NULL AND ticket != 0 AND ticket != id")
+        .then(async ([orphans]) => {
+          for (const row of orphans) {
+            const [[exists]] = await db.execute("SELECT id FROM muestras WHERE id = ? LIMIT 1", [row.ticket]);
+            if (!exists) {
+              await db.execute("UPDATE muestras SET ticket = id WHERE id = ?", [row.id]);
+              console.log(`Ticket huérfano reparado: muestra ${row.id} (era ${row.ticket})`);
+            }
+          }
+        })
+        .catch(err => console.error("Reparación ticket:", err.message));
+    }
+  });
+
 // Columna resultado_porcentaje en pasos_muestra
 db.execute("ALTER TABLE pasos_muestra ADD COLUMN resultado_porcentaje DECIMAL(5,2) NULL")
   .catch(e => {
@@ -147,6 +201,18 @@ db.execute(`CREATE TABLE IF NOT EXISTS analisis_varios (
   actualizado_en DATETIME NULL
 )`).catch(e => console.error("Tabla analisis_varios:", e.message));
 
+db.execute(`CREATE TABLE IF NOT EXISTS ordenes_selladas (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  codigo_orden VARCHAR(20) NOT NULL,
+  planta VARCHAR(100) NOT NULL DEFAULT '',
+  reactor VARCHAR(100) NULL,
+  sellada_en DATETIME NOT NULL,
+  UNIQUE KEY uk_codigo_orden (codigo_orden)
+)`).catch(e => console.error("Tabla ordenes_selladas:", e.message));
+
+db.execute("ALTER TABLE ordenes_selladas ADD UNIQUE KEY uk_codigo_orden (codigo_orden)")
+  .catch(() => {}); // ya existe o tabla recién creada
+
 // Socket.io — rooms por muestra
 io.on("connection", (socket) => {
   socket.on("join-room", (sampleId) => {
@@ -169,6 +235,12 @@ io.on("connection", (socket) => {
         [result.insertId]
       );
       io.to(`muestra-${sampleId}`).emit("new-message", msg);
+      // Tablero TV y otras vistas globales: solo señal de cambio (sin saturar)
+      io.emit("display-changed", {
+        type: "chat",
+        sampleId: Number(sampleId),
+        sender_role: msg.sender_role,
+      });
     } catch (e) {
       console.error("Error guardando mensaje:", e);
     }
@@ -230,6 +302,28 @@ app.post("/api/new-sample", async (req, res) => {
   try {
     const year = new Date().getFullYear();
 
+    // Bloquear si la orden ya fue terminada (sellada o confirmado_operador)
+    if (codigo_orden) {
+      const codigo = String(codigo_orden).trim();
+      let sellada = null;
+      try {
+        const { findOrdenSellada } = require("./routes/ordenes");
+        sellada = await findOrdenSellada(codigo);
+      } catch (e) {
+        const [[row]] = await db.execute(
+          "SELECT id, planta, sellada_en FROM ordenes_selladas WHERE codigo_orden = ? LIMIT 1",
+          [codigo]
+        );
+        if (row) sellada = row;
+      }
+      if (sellada) {
+        return res.status(409).json({
+          error: `La orden ${codigo_orden} ya fue terminada y no se puede volver a registrar.`,
+          sellada: true,
+        });
+      }
+    }
+
     // Bloquear si ya existe una fase activa (no confirmada) para este numero de orden
     if (codigo_orden) {
       const [[activeRow]] = await db.execute(
@@ -262,12 +356,31 @@ app.post("/api/new-sample", async (req, res) => {
     }
 
     const [result] = await db.execute(
-      "INSERT INTO muestras (codigo, nombre_producto, lote, descripcion, asignado_a, creado_por, creado_en, fase) VALUES (?,?,?,?,?,?,?,?)",
+      "INSERT INTO muestras (codigo, nombre_producto, lote, descripcion, asignado_a, creado_por, creado_en, fase, ticket) VALUES (?,?,?,?,?,?,?,?,0)",
       [`OP-0`, product_name, batch || null, description || null, null, null, nowUTC(), fase]
     );
     const sampleId = result.insertId;
     const code = `OP-${sampleId}`;
     await db.execute("UPDATE muestras SET codigo=? WHERE id=?", [code, sampleId]);
+
+    // Ticket compartido solo al crear fase 2+: hereda el ticket de la primera fase.
+    // Fase 1 siempre usa su propio id (evita heredar valores basura).
+    let ticket = sampleId;
+    if (codigo_orden && fase > 1) {
+      const [[firstRow]] = await db.execute(
+        `SELECT COALESCE(NULLIF(m.ticket, 0), m.id) AS ticket
+         FROM muestras m
+         JOIN Registo_ccr rc ON rc.muestra_id = m.id
+         WHERE rc.codigo_orden = ?
+         ORDER BY m.id ASC
+         LIMIT 1`,
+        [codigo_orden]
+      );
+      if (firstRow?.ticket) {
+        ticket = Number(firstRow.ticket);
+      }
+    }
+    await db.execute("UPDATE muestras SET ticket=? WHERE id=?", [ticket, sampleId]);
 
     const [stepTypes] = await db.execute(
       "SELECT id, nombre FROM tipos_paso WHERE activo=1 ORDER BY orden"
@@ -317,6 +430,7 @@ app.post("/api/new-sample", async (req, res) => {
       batch: sample.lote, description: sample.descripcion, status: "pending",
       attempt: sample.intento, fase: sample.fase || 1, assigned_to: sample.asignado_a,
       created_by: sample.creado_por, created_at: sample.creado_en, updated_at: sample.actualizado_en,
+      ticket: ticket,
       codigo_orden: codigo_orden || null, grupo_turno: grupo_turno || null,
       numero_empleado: numero_empleado || null, nombre_empleado: nombre_empleado || null,
       apellido_empleado: apellido_empleado || null, planta: planta || null,
@@ -341,6 +455,7 @@ app.post("/api/new-sample", async (req, res) => {
     }
 
     broadcast("new-sample", { id: fullSample.id, code: fullSample.code, product_name: fullSample.product_name, created_at: fullSample.created_at });
+    io.emit("new-sample", { id: fullSample.id, code: fullSample.code, product_name: fullSample.product_name, created_at: fullSample.created_at });
 
     res.status(201).json(fullSample);
   } catch (e) {
@@ -348,6 +463,72 @@ app.post("/api/new-sample", async (req, res) => {
     res.status(500).json({ error: "Error al crear muestra" });
   }
 });
+
+// Confirmar/descartar muestra desde la vista pública del operador (antes del router de samples)
+app.post("/api/samples/:id/dismiss", async (req, res) => {
+  const { id } = req.params;
+  try {
+    await db.execute(
+      "UPDATE muestras SET confirmado_operador=1, confirmado_en=? WHERE id=?",
+      [nowUTC(), id]
+    );
+
+    // Al Terminar: sellar el codigo_orden para que no se vuelva a ingresar
+    const [[ccr]] = await db.execute(
+      "SELECT codigo_orden, planta, codigo_reactor, nombre_reactor FROM Registo_ccr WHERE muestra_id = ? LIMIT 1",
+      [id]
+    );
+    if (ccr?.codigo_orden) {
+      const codigo = String(ccr.codigo_orden).trim();
+      const [[existing]] = await db.execute(
+        "SELECT id FROM ordenes_selladas WHERE codigo_orden = ? LIMIT 1",
+        [codigo]
+      );
+      if (!existing) {
+        await db.execute(
+          "INSERT INTO ordenes_selladas (codigo_orden, planta, reactor, sellada_en) VALUES (?,?,?,?)",
+          [codigo, ccr.planta || "", ccr.nombre_reactor || ccr.codigo_reactor || null, nowUTC()]
+        );
+      }
+    }
+
+    io.emit("sample-dismissed", { id: Number(id), codigo_orden: ccr?.codigo_orden || null });
+    res.json({ ok: true, codigo_orden: ccr?.codigo_orden || null, sellada: !!ccr?.codigo_orden });
+  } catch (e) {
+    console.error("Error en dismiss:", e.message);
+    res.status(500).json({ error: "Error al confirmar muestra" });
+  }
+});
+
+// Restaurar muestra: deshacer la confirmación del operador
+app.post("/api/samples/:id/restore", async (req, res) => {
+  const { id } = req.params;
+  try {
+    await db.execute(
+      "UPDATE muestras SET confirmado_operador=0, confirmado_en=NULL WHERE id=?",
+      [id]
+    );
+    io.emit("sample-restored", { id: Number(id) });
+    res.json({ ok: true });
+  } catch (e) {
+    console.error("Error en restore:", e.message);
+    res.status(500).json({ error: "Error al restaurar muestra" });
+  }
+});
+
+// Obtener lista de IDs ya confirmados por el operador
+app.get("/api/samples/dismissed", async (req, res) => {
+  try {
+    const [rows] = await db.execute(
+      "SELECT id FROM muestras WHERE confirmado_operador=1"
+    );
+    res.json(rows.map(r => r.id));
+  } catch (e) {
+    res.status(500).json({ error: "Error al obtener confirmados" });
+  }
+});
+
+app.get("/api/health", (req, res) => res.json({ status: "ok" }));
 
 app.use("/api/auth",      require("./routes/auth"));
 app.use("/api/samples",   require("./routes/samples"));
@@ -363,8 +544,17 @@ app.use("/api/tanques",         require("./routes/tanques"));
 app.use("/api/materias-primas", require("./routes/materias-primas"));
 app.use("/api/analisis-varios", require("./routes/analisis-varios"));
 app.use("/api/lookup",          require("./routes/lookup"));
+app.use("/api/ordenes",         require("./routes/ordenes"));
 
-app.get("/api/health", (req, res) => res.json({ status: "ok" }));
+// Servir frontend compilado en producción
+const distPath = path.join(__dirname, "..", "frontend", "dist");
+app.use(express.static(distPath));
+
+// Catch-all: servir index.html para rutas que no sean /api/*
+app.get("*", (req, res, next) => {
+  if (req.path.startsWith("/api/")) return next();
+  res.sendFile(path.join(distPath, "index.html"));
+});
 
 const PORT = process.env.PORT || 3100;
 server.listen(PORT, () => console.log(`QC Backend corriendo en http://localhost:${PORT}`));

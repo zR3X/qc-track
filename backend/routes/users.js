@@ -16,14 +16,29 @@ function toApiUser(u) {
   };
 }
 
-// Lista pública de analistas (para asignar en pasos)
+// Lista pública de analistas (para asignar en pasos) + tickets activos
 router.get("/analysts", authMiddleware(["admin", "analyst"]), async (req, res) => {
   try {
-    const [rows] = await db.execute(
-      "SELECT id, nombre AS name FROM usuarios WHERE rol='analista' AND activo=1 ORDER BY nombre"
-    );
-    res.json(rows);
+    const [rows] = await db.execute(`
+      SELECT
+        u.id,
+        u.nombre AS name,
+        COALESCE(SUM(m.estado IN ('pendiente', 'en_proceso')), 0) AS active_count,
+        COALESCE(SUM(m.estado = 'en_proceso'), 0) AS in_progress_count
+      FROM usuarios u
+      LEFT JOIN muestras m ON m.asignado_a = u.id
+      WHERE u.rol = 'analista' AND u.activo = 1
+      GROUP BY u.id, u.nombre
+      ORDER BY u.nombre
+    `);
+    res.json(rows.map(r => ({
+      id: r.id,
+      name: r.name,
+      active_count: Number(r.active_count) || 0,
+      in_progress_count: Number(r.in_progress_count) || 0,
+    })));
   } catch (e) {
+    console.error(e);
     res.status(500).json({ error: "Error del servidor" });
   }
 });

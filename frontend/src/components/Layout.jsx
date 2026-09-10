@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useTheme } from "../context/ThemeContext";
 import { NavActionsProvider, useNavActions } from "../context/NavActionsContext";
-import { FlaskConical, LayoutDashboard, Settings, LogOut, Sun, Moon, User, ChevronRight, BarChart2, Menu, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { LayoutDashboard, Settings, LogOut, Sun, Moon, ChevronRight, BarChart2, Menu, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import axios from "axios";
 
 function getPageTitle(pathname, analysts) {
@@ -18,6 +18,13 @@ function getPageTitle(pathname, analysts) {
   if (pathname.startsWith("/samples/") && pathname.endsWith("/history")) return "Historial";
   if (pathname.startsWith("/samples/")) return "Detalle de muestra";
   return "QC Track";
+}
+
+function initials(name = "") {
+  const parts = String(name).trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
 function LayoutInner({ children }) {
@@ -44,14 +51,56 @@ function LayoutInner({ children }) {
 
   useEffect(() => {
     if (!["admin", "analyst"].includes(user?.role)) { setAnalysts([]); return; }
-    axios.get("/api/users/analysts").then(r => setAnalysts(r.data)).catch(() => setAnalysts([]));
-  }, [user?.role]);
+    let cancelled = false;
+
+    const load = async () => {
+      try {
+        const [analystsRes, samplesRes] = await Promise.all([
+          axios.get("/api/users/analysts"),
+          axios.get("/api/samples").catch(() => ({ data: [] })),
+        ]);
+        if (cancelled) return;
+
+        const counts = {};
+        for (const s of samplesRes.data || []) {
+          if (
+            (s.status === "pending" || s.status === "in_progress") &&
+            s.assigned_to != null
+          ) {
+            const key = String(s.assigned_to);
+            counts[key] = (counts[key] || 0) + 1;
+          }
+        }
+
+        setAnalysts(
+          (analystsRes.data || []).map(a => ({
+            ...a,
+            active_count: Number(a.active_count) || counts[String(a.id)] || 0,
+          }))
+        );
+      } catch {
+        if (!cancelled) setAnalysts([]);
+      }
+    };
+
+    load();
+    const interval = setInterval(load, 20000);
+    return () => { cancelled = true; clearInterval(interval); };
+  }, [user?.role, location.pathname]);
 
 
   const handleLogout = () => { logout(); navigate("/login"); };
 
   const pageTitle = getPageTitle(location.pathname, analysts);
   const isAnalystPage = location.pathname.startsWith("/dashboard/") && location.pathname.split("/").length === 3;
+  const totalActive = analysts.reduce((n, a) => n + (Number(a.active_count) || 0), 0);
+
+  const navItem = (active) =>
+    `relative flex items-center rounded-xl transition-all duration-150 ${
+      active
+        ? "bg-indigo-600 text-white shadow-sm shadow-indigo-600/25"
+        : "text-gray-600 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800/80 hover:text-gray-900 dark:hover:text-white"
+    }`;
 
   return (
     <div className="flex h-screen bg-slate-50 dark:bg-gray-950 overflow-hidden">
@@ -61,88 +110,145 @@ function LayoutInner({ children }) {
       )}
 
       {/* Sidebar */}
-      <aside className={`fixed inset-y-0 left-0 z-40 lg:relative lg:z-auto flex-shrink-0 bg-white dark:bg-gray-900 border-r border-gray-200 dark:border-gray-800 flex flex-col shadow-sm dark:shadow-none transform transition-all duration-200 ease-in-out
+      <aside className={`fixed inset-y-0 left-0 z-40 lg:relative lg:z-auto flex-shrink-0 bg-white dark:bg-gray-900 border-r border-gray-200/80 dark:border-gray-800 flex flex-col transform transition-all duration-200 ease-in-out
         ${sidebarOpen ? "translate-x-0" : "-translate-x-full lg:translate-x-0"}
-        ${collapsed ? "w-14" : "w-64 lg:w-60"}`}>
+        ${collapsed ? "w-14" : "w-[15.5rem]"}`}>
 
-        {/* Logo */}
-        <div className={`h-14 flex items-center border-b border-gray-200 dark:border-gray-800 flex-shrink-0 ${collapsed ? "justify-center px-0" : "px-4 gap-3"}`}>
+        {/* Brand */}
+        <div className={`h-14 flex items-center flex-shrink-0 border-b border-gray-100 dark:border-gray-800/80 ${collapsed ? "justify-center px-0" : "px-4"}`}>
           {collapsed
             ? <div className="w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0" style={{ backgroundColor: "#00AE8E" }}>
                 <span className="text-white font-black text-base leading-none">K</span>
               </div>
-            : <>
-                <img src="/LogoKao.png" alt="KAO" className="h-7 w-auto flex-shrink-0" />
-                <div>
-                  <p className="text-sm font-bold text-gray-900 dark:text-white leading-tight">QC Track</p>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Control de Calidad</p>
-                </div>
-              </>
+            : <img src="/LogoKao.png" alt="KAO" className="h-8 w-auto flex-shrink-0" />
           }
         </div>
 
         {/* Nav */}
-        <nav className="flex-1 p-2 space-y-1 overflow-y-auto scrollbar-thin">
+        <nav className={`flex-1 overflow-y-auto scrollbar-thin ${collapsed ? "p-1.5 space-y-1" : "px-2.5 py-3 space-y-0.5"}`}>
+          {!collapsed && (
+            <p className="px-2.5 mb-1.5 text-[10px] font-bold uppercase tracking-[0.08em] text-gray-400 dark:text-gray-500">
+              Principal
+            </p>
+          )}
+
           <Link to="/dashboard" title="Dashboard"
-            className={`flex items-center rounded-lg transition-all
-              ${collapsed ? "justify-center px-0 py-2.5" : "gap-2 px-3 py-2.5"}
-              ${location.pathname === "/dashboard"
-                ? "bg-indigo-600 text-white"
-                : "text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-white"}`}
+            className={`${navItem(location.pathname === "/dashboard")} ${collapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-2.5 py-2.5"}`}
           >
-            <LayoutDashboard size={18} className="flex-shrink-0" />
-            {!collapsed && <span className="flex-1 text-sm font-medium">Dashboard</span>}
+            <LayoutDashboard size={18} className="flex-shrink-0 opacity-90" />
+            {!collapsed && <span className="flex-1 text-sm font-semibold tracking-tight">Dashboard</span>}
           </Link>
 
-          {analysts.map(a => {
-            const to = `/dashboard/${a.id}`;
-            const active = location.pathname === to;
-            return (
-              <Link key={a.id} to={to} title={a.name}
-                className={`flex items-center rounded-lg transition-all
-                  ${collapsed ? "justify-center px-0 py-2" : "gap-3 px-3 py-2"}
-                  ${active
-                    ? "bg-indigo-50 dark:bg-indigo-900/30 text-indigo-600 dark:text-indigo-400 font-semibold"
-                    : "text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-700 dark:hover:text-gray-300"}`}
-              >
-                <User size={15} className="flex-shrink-0" />
-                {!collapsed && <span className="text-xs font-medium truncate">{a.name}</span>}
-              </Link>
-            );
-          })}
+          {analysts.length > 0 && (
+            <div className={collapsed ? "pt-1 space-y-1" : "pt-4"}>
+              {!collapsed && (
+                <div className="px-2.5 mb-1.5 flex items-center justify-between gap-2">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.08em] text-gray-400 dark:text-gray-500">
+                    Analistas
+                  </p>
+                  {totalActive > 0 && (
+                    <span className="text-[10px] font-bold tabular-nums text-indigo-600 dark:text-indigo-400">
+                      {totalActive} activas
+                    </span>
+                  )}
+                </div>
+              )}
 
-          {user?.role === "admin" && (
-            <Link to="/analytics" title="Analítica"
-              className={`flex items-center rounded-lg transition-all mt-2
-                ${collapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3 py-2.5"}
-                ${location.pathname === "/analytics"
-                  ? "bg-indigo-600 text-white"
-                  : "text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-white"}`}
-            >
-              <BarChart2 size={18} className="flex-shrink-0" />
-              {!collapsed && <span className="text-sm font-medium">Analítica</span>}
-            </Link>
+              <div className={collapsed ? "space-y-1" : "space-y-0.5"}>
+                {analysts.map(a => {
+                  const to = `/dashboard/${a.id}`;
+                  const active = location.pathname === to;
+                  const pending = Number(a.active_count) || 0;
+                  return (
+                    <Link
+                      key={a.id}
+                      to={to}
+                      title={pending > 0 ? `${a.name} · ${pending} en proceso` : a.name}
+                      className={`relative flex items-center rounded-xl transition-all duration-150
+                        ${collapsed ? "justify-center px-0 py-2" : "gap-2.5 px-2 py-2"}
+                        ${active
+                          ? "bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 ring-1 ring-indigo-200/80 dark:ring-indigo-800/60"
+                          : "text-gray-600 dark:text-gray-400 hover:bg-gray-50 dark:hover:bg-gray-800/70 hover:text-gray-900 dark:hover:text-gray-200"}`}
+                    >
+                      {active && !collapsed && (
+                        <span className="absolute left-0 top-1/2 -translate-y-1/2 w-[3px] h-5 rounded-r-full bg-indigo-600" />
+                      )}
+                      <span className={`relative flex-shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-[11px] font-bold tracking-tight
+                        ${active
+                          ? "bg-indigo-600 text-white"
+                          : pending > 0
+                            ? "bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300"
+                            : "bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400"}`}>
+                        {initials(a.name)}
+                        {collapsed && pending > 0 && (
+                          <span className="absolute -top-1 -right-1.5 min-w-[16px] h-4 px-1 rounded-full bg-indigo-600 text-white text-[9px] font-bold flex items-center justify-center leading-none ring-2 ring-white dark:ring-gray-900">
+                            {pending > 99 ? "99+" : pending}
+                          </span>
+                        )}
+                      </span>
+                      {!collapsed && (
+                        <>
+                          <span className="min-w-0 flex-1">
+                            <span className={`block text-[13px] truncate leading-tight ${active ? "font-semibold" : "font-medium"}`}>
+                              {a.name}
+                            </span>
+                            <span className={`block text-[10px] mt-0.5 tabular-nums ${
+                              pending > 0
+                                ? "text-indigo-600/80 dark:text-indigo-400/80 font-medium"
+                                : "text-gray-400 dark:text-gray-500"
+                            }`}>
+                              {pending > 0
+                                ? `${pending} pendiente${pending === 1 ? "" : "s"}`
+                                : "Sin pendientes"}
+                            </span>
+                          </span>
+                          {pending > 0 && (
+                            <span className="flex-shrink-0 min-w-[22px] h-5 px-1.5 rounded-md text-[11px] font-bold flex items-center justify-center tabular-nums bg-indigo-600 text-white">
+                              {pending > 99 ? "99+" : pending}
+                            </span>
+                          )}
+                        </>
+                      )}
+                    </Link>
+                  );
+                })}
+              </div>
+            </div>
           )}
 
           {user?.role === "admin" && (
-            <Link to="/admin" title="Administración"
-              className={`flex items-center rounded-lg transition-all mt-2
-                ${collapsed ? "justify-center px-0 py-2.5" : "gap-3 px-3 py-2.5"}
-                ${location.pathname === "/admin"
-                  ? "bg-indigo-600 text-white"
-                  : "text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-900 dark:hover:text-white"}`}
-            >
-              <Settings size={18} className="flex-shrink-0" />
-              {!collapsed && <span className="text-sm font-medium">Administración</span>}
-            </Link>
+            <div className={collapsed ? "pt-1 space-y-1" : "pt-4 space-y-0.5"}>
+              {!collapsed && (
+                <p className="px-2.5 mb-1.5 text-[10px] font-bold uppercase tracking-[0.08em] text-gray-400 dark:text-gray-500">
+                  Sistema
+                </p>
+              )}
+              <Link to="/analytics" title="Analítica"
+                className={`${navItem(location.pathname === "/analytics")} ${collapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-2.5 py-2.5"}`}
+              >
+                <BarChart2 size={18} className="flex-shrink-0 opacity-90" />
+                {!collapsed && <span className="text-sm font-semibold tracking-tight">Analítica</span>}
+              </Link>
+              <Link to="/admin" title="Administración"
+                className={`${navItem(location.pathname === "/admin")} ${collapsed ? "justify-center px-0 py-2.5" : "gap-2.5 px-2.5 py-2.5"}`}
+              >
+                <Settings size={18} className="flex-shrink-0 opacity-90" />
+                {!collapsed && <span className="text-sm font-semibold tracking-tight">Administración</span>}
+              </Link>
+            </div>
           )}
         </nav>
 
-        {/* Toggle collapse button */}
-        <div className={`p-2 border-t border-gray-200 dark:border-gray-800 ${collapsed ? "flex justify-center" : ""}`}>
-          <button onClick={toggleCollapsed} title={collapsed ? "Expandir menú" : "Colapsar menú"}
-            className="p-2 rounded-lg text-gray-400 dark:text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-700 dark:hover:text-gray-300 transition-all w-full flex items-center justify-center">
+        {/* Footer: collapse */}
+        <div className={`flex-shrink-0 border-t border-gray-100 dark:border-gray-800/80 ${collapsed ? "p-1.5" : "p-2.5"}`}>
+          <button
+            onClick={toggleCollapsed}
+            title={collapsed ? "Expandir menú" : "Colapsar menú"}
+            className={`w-full flex items-center rounded-xl text-gray-400 dark:text-gray-500 hover:bg-gray-50 dark:hover:bg-gray-800 hover:text-gray-700 dark:hover:text-gray-300 transition-all
+              ${collapsed ? "justify-center py-2.5" : "gap-2.5 px-2.5 py-2"}`}
+          >
             {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+            {!collapsed && <span className="text-xs font-medium">Colapsar menú</span>}
           </button>
         </div>
       </aside>

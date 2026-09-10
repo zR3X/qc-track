@@ -3,7 +3,7 @@ import { Link, useParams, useNavigate } from "react-router-dom";
 import axios from "axios";
 import { useAuth } from "../context/AuthContext";
 import { useNavActions } from "../context/NavActionsContext";
-import { FlaskConical, Clock, Loader2, CheckCircle2, XCircle, RefreshCw, Ban, Bell, Globe, Target, Timer, RotateCcw, TrendingUp, MessageSquare, Pin, AlertCircle, X, LayoutGrid, List, Check, Loader, SkipForward, Columns3, ChevronDown } from "lucide-react";
+import { FlaskConical, Clock, Loader2, CheckCircle2, XCircle, RefreshCw, Ban, Bell, Globe, Target, Timer, RotateCcw, TrendingUp, MessageSquare, Pin, AlertCircle, X, LayoutGrid, List, Check, Loader, SkipForward, Columns3, ChevronDown, Tablet, Delete } from "lucide-react";
 import { fmtTime, fmtDate } from "../utils/date";
 import MiniProgress from "../components/MiniProgress";
 import { useToast, ToastContainer } from "../components/Toast";
@@ -11,6 +11,7 @@ import { SampleGridCard, HIDDEN_STEPS } from "../components/SampleGridCard";
 import SampleStatusBadge from "../components/SampleStatusBadge";
 import ChatPanel from "../components/ChatPanel";
 import SearchBar from "../components/SearchBar";
+import { getSocket } from "../lib/socket";
 
 const STEP_NAMES_TABLE = ["Entrega", "Análisis", "Resultado"];
 const STEP_DOT_CFG = {
@@ -96,6 +97,7 @@ export default function Dashboard() {
   const { toasts, addToast, removeToast } = useToast();
   const [chatSample, setChatSample] = useState(null);
   const [viewMode, setViewMode] = useState(() => localStorage.getItem("qc_dash_view") || "cards");
+  const [touchQuery, setTouchQuery] = useState("");
   const [visibleCols, setVisibleCols] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem("qc_dash_cols") || "null");
@@ -170,8 +172,9 @@ export default function Dashboard() {
     }
   }, [analystId, user]);
 
-  const fetchSamples = useCallback(async () => {
-    setLoading(true);
+  const fetchSamples = useCallback(async (opts = {}) => {
+    const silent = opts === true || opts?.silent === true;
+    if (!silent) setLoading(true);
     try {
       const params = {};
       // No enviar status al API — filtramos en cliente para tener conteos correctos
@@ -185,7 +188,7 @@ export default function Dashboard() {
       const res = await axios.get("/api/samples", { params });
       setSamples(res.data);
     } catch (e) { console.error(e); }
-    finally { setLoading(false); }
+    finally { if (!silent) setLoading(false); }
   }, [analystId, plantaFilter, apiSearch, dateFrom, dateTo]);
 
   useEffect(() => { fetchSamples(); }, [fetchSamples]);
@@ -200,6 +203,115 @@ export default function Dashboard() {
   const addToastRef = useRef(addToast);
   useEffect(() => { fetchSamplesRef.current = fetchSamples; }, [fetchSamples]);
   useEffect(() => { addToastRef.current = addToast; }, [addToast]);
+
+  // ── Tiempo real: Socket.IO (Touch / cards / table) ───────────────────────
+  useEffect(() => {
+    const socket = getSocket();
+    let debounceTimer = null;
+    let chatTimer = null;
+
+    const refreshSilent = () => {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        fetchSamplesRef.current({ silent: true });
+      }, 350);
+    };
+
+    const refreshChatCounts = () => {
+      clearTimeout(chatTimer);
+      chatTimer = setTimeout(async () => {
+        try {
+          const res = await axios.get("/api/chat/unread/counts");
+          const map = {};
+          res.data.forEach(r => { map[r.muestra_id] = r.count; });
+          setUnreadChat(map);
+        } catch { /* silent */ }
+      }, 200);
+    };
+
+    // Parche local inmediato (sin esperar red) + refetch silencioso de respaldo
+    const onStatusChanged = (payload) => {
+      const id = Number(payload?.id);
+      const status = payload?.status;
+      if (id && status) {
+        setSamples(prev => {
+          const exists = prev.some(s => Number(s.id) === id);
+          if (!exists) return prev;
+          return prev.map(s => Number(s.id) === id
+            ? { ...s, status, updated_at: new Date().toISOString() }
+            : s
+          );
+        });
+      }
+      refreshSilent();
+    };
+
+    const onStepsUpdated = (payload) => {
+      const id = Number(payload?.sampleId ?? payload?.id);
+      if (!id) { refreshSilent(); return; }
+      setSamples(prev => {
+        const exists = prev.some(s => Number(s.id) === id);
+        if (!exists) return prev;
+        return prev.map(s => {
+          if (Number(s.id) !== id) return s;
+          return {
+            ...s,
+            status: payload.status || s.status,
+            steps: Array.isArray(payload.steps) ? payload.steps : s.steps,
+            updated_at: new Date().toISOString(),
+          };
+        });
+      });
+      refreshSilent();
+    };
+
+    const onNewSample = (payload) => {
+      // Lista incompleta en el evento → refetch; marca “nuevo” si llega id
+      if (payload?.id) {
+        setNewSampleIds(prev => new Set([...prev, Number(payload.id)]));
+      }
+      refreshSilent();
+      if (user?.role === "analyst" && payload?.product_name) {
+        addToastRef.current(
+          "info",
+          `Nueva muestra: ${payload.product_name}`,
+          "Nueva muestra recibida"
+        );
+      }
+    };
+
+    const onDismissedOrRestored = () => refreshSilent();
+
+    const onDisplayChanged = (payload) => {
+      if (payload?.type === "chat" || payload?.type === "chat-read") {
+        refreshChatCounts();
+      }
+    };
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") refreshSilent();
+    };
+
+    socket.on("new-sample", onNewSample);
+    socket.on("sample-status-changed", onStatusChanged);
+    socket.on("sample-steps-updated", onStepsUpdated);
+    socket.on("sample-dismissed", onDismissedOrRestored);
+    socket.on("sample-restored", onDismissedOrRestored);
+    socket.on("display-changed", onDisplayChanged);
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      clearTimeout(debounceTimer);
+      clearTimeout(chatTimer);
+      socket.off("new-sample", onNewSample);
+      socket.off("sample-status-changed", onStatusChanged);
+      socket.off("sample-steps-updated", onStepsUpdated);
+      socket.off("sample-dismissed", onDismissedOrRestored);
+      socket.off("sample-restored", onDismissedOrRestored);
+      socket.off("display-changed", onDisplayChanged);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [user?.role]);
 
   // ── Helper: marcar IDs como leídas en la BD ──────────────────────────────
   const markRead = async (ids) => {
@@ -244,7 +356,7 @@ export default function Dashboard() {
             newOnes.forEach(s =>
               addToastRef.current("info", `Nueva muestra: ${s.nombre_material || s.product_name}`, "Nueva muestra recibida")
             );
-            fetchSamplesRef.current();
+            fetchSamplesRef.current({ silent: true });
           }
           return unread.map(s => ({ id: s.id, code: s.code, codigo_orden: s.codigo_orden, product_name: s.nombre_material || s.product_name, created_at: s.created_at }));
         });
@@ -305,6 +417,35 @@ export default function Dashboard() {
   useEffect(() => {
     setNavActions(
       <>
+        {/* Selector de vista */}
+        <div className="flex items-center bg-gray-100 dark:bg-gray-800 rounded-xl p-1 gap-0.5">
+          <button
+            type="button"
+            onClick={() => setViewMode("cards")}
+            className={`p-2 min-h-[36px] min-w-[36px] rounded-lg transition-all touch-manipulation flex items-center justify-center ${viewMode === "cards" ? "bg-white dark:bg-gray-700 shadow-sm text-indigo-600 dark:text-indigo-400" : "text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"}`}
+            title="Vista cards"
+          >
+            <LayoutGrid size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode("table")}
+            className={`p-2 min-h-[36px] min-w-[36px] rounded-lg transition-all touch-manipulation flex items-center justify-center ${viewMode === "table" ? "bg-white dark:bg-gray-700 shadow-sm text-indigo-600 dark:text-indigo-400" : "text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"}`}
+            title="Vista tabla"
+          >
+            <List size={15} />
+          </button>
+          <button
+            type="button"
+            onClick={() => { setViewMode("touch"); setActiveTab("active"); setFilter("all"); }}
+            className={`px-2.5 min-h-[36px] rounded-lg transition-all touch-manipulation flex items-center gap-1.5 text-xs font-bold ${viewMode === "touch" ? "bg-indigo-600 text-white shadow-sm" : "text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"}`}
+            title="Vista touch — entrada rápida"
+          >
+            <Tablet size={14} />
+            <span className="hidden sm:inline">Touch</span>
+          </button>
+        </div>
+
         <Link to="/"
           className="p-2 text-gray-400 hover:text-gray-700 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-all"
           title="Ver estado público">
@@ -377,7 +518,7 @@ export default function Dashboard() {
       </>
     );
     return () => setNavActions(null);
-  }, [loading, notifications, showNotifs, user, fetchSamples, setNavActions]);
+  }, [loading, notifications, showNotifs, user, fetchSamples, setNavActions, viewMode]);
 
   const counts = useMemo(() => {
     const active = samples.filter(s => s.status !== "completed");
@@ -422,6 +563,39 @@ export default function Dashboard() {
     return Array.from(map.entries()).map(([key, phases]) => ({ key, latest: phases[0], phases }));
   }, [displaySamples, activeTab]);
 
+  const touchSamples = useMemo(() => {
+    const q = touchQuery.trim();
+    let list = displaySamples.filter(s =>
+      s.status === "pending" || s.status === "in_progress" || s.status === "rejected"
+    );
+    if (q) {
+      list = list.filter(s => {
+        const ticket = String(s.ticket || s.id);
+        const orden = String(s.codigo_orden || "");
+        return ticket.includes(q) || orden.includes(q) || String(s.id).includes(q);
+      });
+    }
+    return list;
+  }, [displaySamples, touchQuery]);
+
+  const touchExactMatch = useMemo(() => {
+    const q = touchQuery.trim();
+    if (!q) return null;
+    return touchSamples.find(s =>
+      String(s.ticket || s.id) === q || String(s.id) === q
+    ) || null;
+  }, [touchSamples, touchQuery]);
+
+  const appendTouchDigit = (digit) => {
+    setTouchQuery(prev => (prev + digit).slice(0, 12));
+  };
+  const backspaceTouch = () => setTouchQuery(prev => prev.slice(0, -1));
+  const clearTouch = () => setTouchQuery("");
+  const openTouchTicket = () => {
+    if (touchExactMatch) navigate(`/samples/${touchExactMatch.id}`);
+    else if (touchSamples.length === 1) navigate(`/samples/${touchSamples[0].id}`);
+  };
+
 
 
   return (
@@ -431,32 +605,23 @@ export default function Dashboard() {
 
       <div className="mb-4 flex items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold text-gray-900 dark:text-white tracking-tight">Panel de muestras</h1>
+          <h1 className="text-xl font-bold text-gray-900 dark:text-white tracking-tight">
+            {viewMode === "touch" ? "Entrada de muestras" : "Panel de muestras"}
+          </h1>
           {analystId && analystName && (
             <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">Vista analista: <span className="font-medium text-gray-700 dark:text-gray-300">{analystName}</span></p>
           )}
+          {viewMode === "touch" && !analystId && (
+            <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5 flex items-center gap-2 flex-wrap">
+              <span>Ingresa el número de ticket o tócalo en la lista</span>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                <span className="w-1.5 h-1.5 rounded-full bg-indigo-500 animate-pulse" />
+                En vivo
+              </span>
+            </p>
+          )}
         </div>
         <div className="flex items-center gap-2 flex-shrink-0">
-          {/* Toggle vista */}
-          <div className="flex items-center bg-gray-100 dark:bg-gray-800 rounded-lg p-0.5 gap-0.5">
-            <button
-              type="button"
-              onClick={() => setViewMode("cards")}
-              className={`p-1.5 rounded-md transition-all ${viewMode === "cards" ? "bg-white dark:bg-gray-700 shadow-sm text-indigo-600 dark:text-indigo-400" : "text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"}`}
-              title="Vista cards"
-            >
-              <LayoutGrid size={15} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("table")}
-              className={`p-1.5 rounded-md transition-all ${viewMode === "table" ? "bg-white dark:bg-gray-700 shadow-sm text-indigo-600 dark:text-indigo-400" : "text-gray-400 hover:text-gray-600 dark:hover:text-gray-300"}`}
-              title="Vista tabla"
-            >
-              <List size={15} />
-            </button>
-          </div>
-
           {/* Selector de columnas — solo en tabla */}
           {viewMode === "table" && (
             <div className="relative" data-col-menu>
@@ -510,6 +675,7 @@ export default function Dashboard() {
       </div>
 
       {/* Pestañas Activas / Recientes */}
+      {viewMode !== "touch" && (
       <div className="flex items-center gap-1 mb-4 border-b border-gray-200 dark:border-gray-800">
         {[
           { key: "active",    label: "Activas" },
@@ -534,7 +700,9 @@ export default function Dashboard() {
           </button>
         ))}
       </div>
+      )}
 
+      {viewMode !== "touch" && (
       <div className={`flex flex-wrap gap-2 mb-5 ${activeTab === "recientes" ? "hidden" : ""}`}>
         {STATS_CONFIG.filter(({ key }) => key !== "completed").map(({ key, label, icon: Icon, color, bg }) => (
           <button
@@ -553,9 +721,10 @@ export default function Dashboard() {
           </button>
         ))}
       </div>
+      )}
 
       {/* Métricas de analista — solo admin en /dashboard/:analystId */}
-      {analystId && user?.role === "admin" && analystStats && (
+      {viewMode !== "touch" && analystId && user?.role === "admin" && analystStats && (
         <div className="mb-4 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-4">
           <p className="text-xs font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-4">Rendimiento</p>
 
@@ -633,7 +802,138 @@ export default function Dashboard() {
         </div>
       )}
 
-      {!loading && displaySamples.length === 0 && (
+      {/* ── Vista Touch — entrada rápida ── */}
+      {!loading && viewMode === "touch" && (
+        <div className="flex flex-col xl:flex-row gap-5">
+          {/* Teclado numérico */}
+          <div className="xl:w-[340px] flex-shrink-0">
+            <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-5 shadow-sm sticky top-4">
+              <p className="text-[11px] font-bold uppercase tracking-[0.16em] text-gray-400 dark:text-gray-500 mb-2">
+                Número de ticket
+              </p>
+              <div className="mb-4 min-h-[64px] rounded-xl border-2 border-indigo-200 dark:border-indigo-700 bg-indigo-50/50 dark:bg-indigo-950/30 px-4 flex items-center justify-between gap-3">
+                <span className="font-mono font-black text-4xl text-indigo-600 dark:text-indigo-400 tracking-tight tabular-nums">
+                  {touchQuery || <span className="text-indigo-300 dark:text-indigo-700">#</span>}
+                </span>
+                {touchQuery && (
+                  <button
+                    type="button"
+                    onClick={clearTouch}
+                    className="min-h-[44px] min-w-[44px] rounded-xl flex items-center justify-center text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-white/60 dark:hover:bg-gray-800 touch-manipulation"
+                    aria-label="Limpiar"
+                  >
+                    <X size={20} />
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5 mb-3">
+                {["1","2","3","4","5","6","7","8","9","","0","⌫"].map((key, i) => {
+                  if (key === "") return <div key={`empty-${i}`} />;
+                  const isBack = key === "⌫";
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => isBack ? backspaceTouch() : appendTouchDigit(key)}
+                      className="min-h-[56px] rounded-xl text-xl font-bold bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 text-gray-800 dark:text-gray-100 hover:bg-indigo-50 dark:hover:bg-indigo-950/40 hover:border-indigo-300 dark:hover:border-indigo-600 active:scale-95 transition-all touch-manipulation flex items-center justify-center"
+                    >
+                      {isBack ? <Delete size={22} /> : key}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={openTouchTicket}
+                disabled={!touchExactMatch && touchSamples.length !== 1}
+                className="w-full min-h-[52px] rounded-xl bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-bold text-base transition-all active:scale-[0.98] touch-manipulation shadow-lg shadow-indigo-600/20"
+              >
+                {touchExactMatch
+                  ? `Abrir ticket #${touchExactMatch.ticket || touchExactMatch.id}`
+                  : touchSamples.length === 1
+                    ? `Abrir ticket #${touchSamples[0].ticket || touchSamples[0].id}`
+                    : "Ingresar ticket"}
+              </button>
+              <p className="mt-3 text-center text-[11px] text-gray-400 dark:text-gray-500">
+                O toca un ticket de la lista →
+              </p>
+            </div>
+          </div>
+
+          {/* Grid de tickets grandes */}
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-sm font-bold text-gray-700 dark:text-gray-300">
+                Tickets activos
+              </h2>
+              <span className="text-xs font-bold tabular-nums text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-100 dark:border-indigo-800/50 px-2.5 py-1 rounded-lg">
+                {touchSamples.length}
+              </span>
+            </div>
+
+            {touchSamples.length === 0 ? (
+              <div className="text-center py-16 rounded-2xl border border-dashed border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900/30">
+                <AlertCircle className="mx-auto text-gray-300 dark:text-gray-600 mb-3" size={36} />
+                <p className="text-gray-600 dark:text-gray-400 font-medium">
+                  {touchQuery ? `No hay ticket #${touchQuery}` : "No hay tickets pendientes"}
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-3 2xl:grid-cols-4 gap-3">
+                {touchSamples.map(s => {
+                  const ticketNum = s.ticket || s.id;
+                  const isMatch = touchQuery && String(ticketNum) === touchQuery.trim();
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => navigate(`/samples/${s.id}`)}
+                      className={`text-left rounded-2xl border-2 p-3.5 transition-all active:scale-[0.98] touch-manipulation ${
+                        isMatch
+                          ? "border-indigo-500 bg-indigo-50 dark:bg-indigo-950/40 shadow-md shadow-indigo-500/15 ring-2 ring-indigo-500/30"
+                          : "border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 hover:border-indigo-300 dark:hover:border-indigo-600 hover:shadow-sm"
+                      }`}
+                    >
+                      <p className="font-mono font-black text-3xl sm:text-4xl text-indigo-600 dark:text-indigo-400 tracking-tight leading-none mb-1.5">
+                        #{ticketNum}
+                      </p>
+                      <p className="text-sm font-bold text-gray-900 dark:text-white truncate leading-snug">
+                        {s.nombre_material || s.product_name}
+                      </p>
+                      <p className="text-xs font-mono text-gray-400 dark:text-gray-500 mt-0.5 truncate">
+                        {s.codigo_orden || s.code}
+                      </p>
+                      <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
+                        <SampleStatusBadge status={s.status} />
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold whitespace-nowrap ${
+                          (s.fase || 1) > 1
+                            ? "bg-blue-50 dark:bg-blue-950 border-blue-400 dark:border-blue-500 text-blue-600 dark:text-blue-300"
+                            : "bg-gray-100 dark:bg-gray-800 border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300"
+                        }`}>
+                          <span className={`w-1.5 h-1.5 rounded-full ${(s.fase || 1) > 1 ? "bg-blue-500" : "bg-current"}`} />
+                          Fase {s.fase || 1}
+                        </span>
+                        <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-semibold whitespace-nowrap ${
+                          (s.attempt || 1) > 1
+                            ? "bg-orange-50 dark:bg-orange-950 border-orange-400 dark:border-orange-500 text-orange-600 dark:text-orange-300"
+                            : "bg-gray-100 dark:bg-gray-800 border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300"
+                        }`}>
+                          <span className={`w-1.5 h-1.5 rounded-full ${(s.attempt || 1) > 1 ? "bg-orange-500" : "bg-current"}`} />
+                          Intento {s.attempt || 1}
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!loading && viewMode !== "touch" && displaySamples.length === 0 && (
         <div className="text-center py-20 rounded-2xl border border-dashed border-gray-200 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-900/30">
           <AlertCircle className="mx-auto text-gray-300 dark:text-gray-600 mb-3" size={36} />
           <p className="text-gray-600 dark:text-gray-400 font-medium">No hay muestras con los filtros actuales</p>
@@ -733,7 +1033,7 @@ export default function Dashboard() {
                     >
                       {visibleCols.has("num") && (
                         <td className="px-4 py-3 whitespace-nowrap">
-                          <span className="font-mono font-black text-sm text-indigo-600 dark:text-indigo-400 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors">#{s.id}</span>
+                          <span className="font-mono font-black text-sm text-indigo-600 dark:text-indigo-400 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 transition-colors">#{s.ticket || s.id}</span>
                         </td>
                       )}
                       {visibleCols.has("orden") && (
@@ -911,8 +1211,8 @@ export default function Dashboard() {
               <ChatPanel
                 sampleId={chatSample.id}
                 sampleCode={chatSample.codigo_orden || chatSample.code}
-                senderName={[chatSample.nombre_empleado?.split(" ")[0], chatSample.apellido_empleado?.split(" ")[0]].filter(Boolean).join(" ") || "Operador"}
-                senderRole="operator"
+                senderName={user?.name?.split(" ").slice(0, 2).join(" ") || "Analista"}
+                senderRole={user?.role === "admin" ? "analyst" : (user?.role || "analyst")}
                 onClose={() => setChatSample(null)}
                 onRead={markChatRead}
               />

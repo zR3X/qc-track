@@ -18,7 +18,7 @@ Servidor: `10.55.1.20` (MySQL)
 
 Base de datos donde vive toda la lógica de QC Track.
 
-Creedenciales:
+Credenciales:
 - DB_HOST: `10.55.1.20`
 - DB_USER: `root`
 - DB_PASSWORD: `123456`
@@ -27,7 +27,7 @@ Creedenciales:
 - PORT: `3100`
 
 Tablas principales:
-- `muestras` — muestras / órdenes de QC (id, codigo, nombre_producto, lote, descripcion, asignado_a, creado_por, creado_en, actualizado_en, intento, fase, aprobacion_pendiente, aprobacion_resultado, aprobado_por, aprobado_en)
+- `muestras` — muestras / órdenes de QC (id, codigo, nombre_producto, lote, descripcion, asignado_a, creado_por, creado_en, actualizado_en, intento, fase, **ticket**, aprobacion_pendiente, aprobacion_resultado, aprobado_por, aprobado_en, **confirmado_operador**, **confirmado_en**)
 - `pasos_muestra` — pasos individuales de cada muestra (muestra_id, tipo_paso_id, estado, notas, completado_en, resultado_porcentaje)
 - `tipos_paso` — tipos de pasos configurables para el flujo (id, nombre, orden, color, activo)
 - `historial_muestras` — log de auditoría de cambios de estado (muestra_id, accion, estado_nuevo, realizado_por, realizado_en)
@@ -37,6 +37,22 @@ Tablas principales:
 - `materias_primas` — muestras de materias primas (codigo, tipo, lote, codigo_material, nombre_material, numero_empleado, nombre_empleado, apellido_empleado, grupo_turno, estado)
 - `analisis_varios` — análisis varios (codigo, material, numero_empleado, nombre_empleado, apellido_empleado, grupo_turno, parametros, estado)
 - `usuarios` — usuarios del sistema (roles: admin, analyst, operator, jefe_turno)
+- `ordenes_selladas` — órdenes cerradas por el operador al pulsar "Terminar" (codigo_orden, planta, reactor, sellada_en)
+
+#### Campo `ticket` (importante)
+
+`muestras.ticket` es el **número de ticket visible** al operador/analista. Se comparte entre todas las fases de la misma `codigo_orden`:
+
+| Situación | Valor de `ticket` |
+|---|---|
+| Fase 1 (orden nueva) | `ticket = id` de esa muestra |
+| Fase 2+ (misma orden) | hereda el `ticket` de la primera fase |
+
+**Cómo se muestra en UI:**
+- Vista pública (`PublicStatus`, `DisplayBoard`): `#{sample.ticket \|\| sample.id}`
+- Dashboard analista: hoy usa `#{s.id}` — si difiere de `ticket`, hay discrepancia visual
+
+**Regla al crear (`POST /api/new-sample`):** solo hereda ticket si `fase > 1`. Fase 1 siempre usa su propio `id`. Al arrancar, el backend repara tickets huérfanos (ticket que apunta a un `id` inexistente).
 
 ### Tablas de consulta (solo lectura)
 
@@ -77,13 +93,14 @@ El operador llena un formulario en 2 pasos (wizard):
 1. **Valida** que `product_name` no esté vacío
 2. **Bloque de orden duplicada** — si hay `codigo_orden`, revisa si ya existe una fase activa (no completada/cancelada/rechazada) para esa orden. Si la hay, devuelve HTTP 409 con error
 3. **Calcula fase** — si hay `codigo_orden`, busca `MAX(fase)` de esa orden y le suma 1
-4. **INSERT en `muestras`** — inserta con `codigo='OP-0'`, `nombre_producto`, `lote`, `descripcion`, `fase`. Luego actualiza `codigo` a `OP-{id}`
-5. **Crea `pasos_muestra`** — obtiene todos los `tipos_paso` activos (`activo=1`, ordenados por `orden`) e inserta un paso por cada tipo
-6. **Auto-aprueba "Ingreso"** — el paso llamado "Ingreso" se marca como `estado='aprobado'` automáticamente al crear la muestra
-7. **INSERT en `historial_muestras`** — log: `accion='muestra_creada'`, `estado_nuevo='pendiente'`
-8. **INSERT en `Registo_ccr`** (si hay `grupo_turno` y `numero_empleado`) — guarda datos de turno, empleado, planta, reactor, material, codigo_orden, fases, comentarios. `noti=1` (notificación al analista)
-9. **Broadcast SSE** — emite evento `new-sample` a todos los clientes SSE conectados (para refrescar el dashboard del analista en tiempo real)
-10. **Respuesta** — devuelve la muestra completa con todos sus pasos
+4. **INSERT en `muestras`** — inserta con `codigo='OP-0'`, `nombre_producto`, `lote`, `descripcion`, `fase`, `ticket=0`. Luego actualiza `codigo` a `OP-{id}`
+5. **Asigna `ticket`** — fase 1 → `ticket = id`; fase 2+ → hereda el ticket de la primera fase de esa `codigo_orden`
+6. **Crea `pasos_muestra`** — obtiene todos los `tipos_paso` activos (`activo=1`, ordenados por `orden`) e inserta un paso por cada tipo
+7. **Auto-aprueba "Ingreso"** — el paso llamado "Ingreso" se marca como `estado='aprobado'` automáticamente al crear la muestra
+8. **INSERT en `historial_muestras`** — log: `accion='muestra_creada'`, `estado_nuevo='pendiente'`
+9. **INSERT en `Registo_ccr`** (si hay `grupo_turno` y `numero_empleado`) — guarda datos de turno, empleado, planta, reactor, material, codigo_orden, fases, comentarios. `noti=1` (notificación al analista)
+10. **Broadcast** — emite `new-sample` por SSE y Socket.IO
+11. **Respuesta** — devuelve la muestra completa con todos sus pasos (incluye `ticket`)
 
 ### Cascada de lookups (endpoints en `ccr.js`)
 
@@ -156,7 +173,7 @@ QK-1-master/
 ├── backend/
 │   ├── .env
 │   ├── db.js                 # Pool de conexiones MySQL
-│   ├── server.js             # Servidor Express + Socket.IO (368 líneas)
+│   ├── server.js             # Servidor Express + Socket.IO
 │   └── routes/
 │       ├── auth.js
 │       ├── samples.js
@@ -167,6 +184,8 @@ QK-1-master/
 │       ├── analytics.js
 │       ├── audit.js
 │       ├── display.js
+│       ├── presence.js
+│       ├── ordenes.js        # sellar / verificar órdenes (pendiente montar en server.js si se usa)
 │       ├── tanques.js
 │       ├── materias-primas.js
 │       ├── analisis-varios.js
@@ -186,3 +205,103 @@ QK-1-master/
 │       └── pages/           # CategoryHome, Dashboard, Login, AdminPanel, etc.
 └── ui-screenshots/
 ```
+
+## Producción
+
+### Servidor de producción
+- **IP**: `10.55.1.3`
+- **Ruta del proyecto**: `C:\apps\QK-MUESTRAS\`
+- **Puerto**: `4005`
+- **URL pública**: `http://10.55.1.3:4005`
+- **Gestor de procesos**: PM2 (nombre del proceso: `qk-track`)
+- **PM2_HOME**: `C:\Users\aplicativos\.pm2`
+- **Ruta de PM2**: `C:\Users\aplicativos\AppData\Roaming\npm\pm2.cmd`
+- **Usuario servidor**: `aplicativos`
+
+### Comandos útiles en producción (CMD como Administrador)
+
+```bat
+REM Detener servidor
+set PM2_HOME=C:\Users\aplicativos\.pm2
+C:\Users\aplicativos\AppData\Roaming\npm\pm2.cmd stop qk-track
+
+REM Reiniciar servidor
+set PM2_HOME=C:\Users\aplicativos\.pm2
+C:\Users\aplicativos\AppData\Roaming\npm\pm2.cmd restart qk-track
+
+REM Ver logs
+set PM2_HOME=C:\Users\aplicativos\.pm2
+C:\Users\aplicativos\AppData\Roaming\npm\pm2.cmd logs qk-track --lines 30
+
+REM Ver estado de procesos
+set PM2_HOME=C:\Users\aplicativos\.pm2
+C:\Users\aplicativos\AppData\Roaming\npm\pm2.cmd list
+```
+
+### .env de producción (`C:\apps\QK-MUESTRAS\backend\.env`)
+```
+DB_HOST=10.55.1.20
+DB_USER=root
+DB_PASSWORD=123456
+DB_NAME=qk-cc-muestras
+PORT=4005
+JWT_SECRET=qc-track-secret-key-cambiar-en-produccion
+NODE_ENV=production
+```
+
+### Firewall — abrir puerto 4005
+```bat
+netsh advfirewall firewall add rule name="QC Track 4005" dir=in action=allow protocol=TCP localport=4005
+```
+
+### MySQL flush-hosts (desbloquear host .3 si se bloquea)
+```bat
+C:\xampp\mysql\bin\mysql.exe -h 10.55.1.20 -u root -p123456 -e "FLUSH HOSTS;"
+```
+
+### Otra app en el mismo servidor (.3)
+- `qkt-wwt` — corre en puerto 4004, BD `qkt_reportes`, usuario `prueba`
+
+---
+
+## Sesión 2026-07-10 — Migración a producción
+
+### Problemas resueltos
+
+1. **MySQL bloqueó el host `10.55.1.3`** — el `.env` de producción tenía `DB_PASSWORD=` (vacío). El backend fallaba al conectar, PM2 lo reiniciaba en loop (821 veces), y MySQL bloqueó el host por `max_connect_errors`. Esto afectó también a otras apps en el servidor (.3). Solución: corregir contraseña a `123456` + `FLUSH HOSTS` desde un PC con mysql cliente.
+
+2. **Frontend no se servía** — `server.js` no tenía configurado servir los archivos estáticos de `frontend/dist`. Se agregó `express.static` + catch-all para `index.html`.
+
+3. **Firewall bloqueaba el puerto 4005** — se abrió con `netsh advfirewall`.
+
+### Cambios de código realizados
+
+#### `backend/db.js`
+- Reemplazado `process.exit(1)` por retry con espera progresiva (5s, 10s... max 30s)
+- Evita que PM2 reinicie en loop y MySQL bloquee el host
+
+#### `backend/server.js`
+- Agregado `const path = require("path")`
+- Agregado servir frontend estático: `express.static(distPath)` + catch-all `app.get("*")`
+- Migración automática: `confirmado_operador TINYINT(1)` y `confirmado_en DATETIME` en tabla `muestras`
+- `io.emit("new-sample", ...)` además del `broadcast` SSE (para que la vista pública reciba nuevas muestras en tiempo real)
+- Nuevo endpoint `POST /api/samples/:id/dismiss` — marca `confirmado_operador=1` en BD + emite `io.emit("sample-dismissed", { id })`
+- Nuevo endpoint `GET /api/samples/dismissed` — lista IDs confirmados (para sincronizar entre PCs al recargar)
+
+#### `backend/routes/samples.js`
+- `toApiSample` ahora incluye `confirmado_operador` y `confirmado_en`
+
+#### `frontend/src/pages/PublicStatus.jsx`
+- `dismissSample` ahora hace `POST /api/samples/:id/dismiss` al backend (además de localStorage)
+- Al montar: `GET /api/samples/dismissed` para sincronizar IDs confirmados entre PCs
+- Listener Socket.IO `new-sample` → recarga lista (`loadSamplesRef`)
+- Listener Socket.IO `sample-dismissed` → actualiza `dismissedIds` en todas las PCs
+- Agregado `loadSamplesRef` (ref a `loadSamples`) para uso en listeners de Socket.IO
+
+### Estado final
+- ✅ Servidor arriba en `http://10.55.1.3:4005`
+- ✅ MySQL conectado correctamente
+- ✅ Nuevas muestras aparecen en tiempo real en vista pública (vía Socket.IO)
+- ✅ Botón "Confirmar" se propaga a todas las PCs (vía Socket.IO + BD)
+- ✅ db.js mejorado para evitar bloqueo futuro de MySQL
+- ✅ Firewall abierto en puerto 4005

@@ -42,7 +42,7 @@ function DetailModal({ sample, onClose }) {
         <div className="flex items-start justify-between px-6 pt-5 pb-4">
           <div>
             <p className="text-sm text-gray-400 font-semibold mb-1">
-              Ticket <span className="font-mono font-black text-indigo-600">#{sample.id}</span>
+              Ticket <span className="font-mono font-black text-indigo-600">#{sample.ticket || sample.id}</span>
             </p>
             <p className="font-black text-gray-900 text-xl leading-tight">
               {sample.codigo_orden || sample.code}
@@ -116,7 +116,7 @@ function OrderRow({ group, onSelect, onRestore, dismissedIds, confirmedDates }) 
       >
         {/* Ticket */}
         <td className="px-4 py-4 whitespace-nowrap">
-          <p className="font-mono font-black text-xl text-indigo-600 dark:text-indigo-400 leading-none">#{latest.id}</p>
+          <p className="font-mono font-black text-xl text-indigo-600 dark:text-indigo-400 leading-none">#{latest.ticket || latest.id}</p>
         </td>
 
         {/* N° Orden */}
@@ -218,7 +218,7 @@ function OrderRow({ group, onSelect, onRestore, dismissedIds, confirmedDates }) 
             onClick={() => onSelect(phase)}
           >
             <td className="pl-8 pr-4 py-3 whitespace-nowrap">
-              <p className="font-mono font-bold text-base text-indigo-400 dark:text-indigo-500">#{phase.id}</p>
+              <p className="font-mono font-bold text-base text-indigo-400 dark:text-indigo-500">#{phase.ticket || phase.id}</p>
               <p className="text-xs text-gray-400 dark:text-gray-600">Fase {phase.fase || "—"}</p>
             </td>
             <td className="px-4 py-3 whitespace-nowrap" />
@@ -270,6 +270,12 @@ export default function PublicHistory() {
       try { localStorage.setItem("qc_dismissed_ids", JSON.stringify([...next])); } catch {}
       return next;
     });
+    try {
+      const dates = JSON.parse(localStorage.getItem("qc_confirmed_at") || "{}");
+      delete dates[Number(id)];
+      localStorage.setItem("qc_confirmed_at", JSON.stringify(dates));
+    } catch {}
+    axios.post(`/api/samples/${id}/restore`).catch(() => {});
   }, []);
 
   useEffect(() => {

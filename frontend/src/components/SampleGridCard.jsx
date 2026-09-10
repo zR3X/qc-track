@@ -1,4 +1,5 @@
-import { memo, useMemo } from "react";
+import { memo, useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { User, Calendar, MessageSquare, Pin, StickyNote, Expand, Plus, Archive } from "lucide-react";
 import SampleStatusBadge from "./SampleStatusBadge";
 import { fmtDate, fmtTime } from "../utils/date";
@@ -66,6 +67,7 @@ function SampleComment({ text, fase }) {
 export const SampleGridCard = memo(function SampleGridCard({
   sample, isNew, pinned, onPin, onChat, unreadChat, onCardClick, onNewPhase, onDismiss,
 }) {
+  const [confirmArchive, setConfirmArchive] = useState(false);
   const steps = (sample.steps || []).filter(s => !HIDDEN_STEPS.has(s.step_name));
   const accent = SAMPLE_ACCENT[sample.status] || SAMPLE_ACCENT.pending;
 
@@ -100,6 +102,54 @@ export const SampleGridCard = memo(function SampleGridCard({
         </div>
       )}
 
+      {confirmArchive && createPortal(
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm"
+          onClick={(e) => { e.stopPropagation(); setConfirmArchive(false); }}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 shadow-2xl p-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center gap-3 mb-3">
+              <div className="w-10 h-10 rounded-xl bg-amber-100 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+                <Archive size={20} />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-gray-900 dark:text-white">¿Enviar al historial?</h3>
+                <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                  Ticket #{sample.ticket || sample.id}
+                  {(sample.codigo_orden || sample.code) ? ` · ${sample.codigo_orden || sample.code}` : ""}
+                </p>
+              </div>
+            </div>
+            <p className="text-sm text-gray-600 dark:text-gray-300 mb-5 leading-relaxed">
+              Esta muestra saldrá de la lista activa y pasará al historial. Podrás consultarla después, pero ya no aparecerá aquí.
+            </p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmArchive(false)}
+                className="flex-1 py-2.5 px-3 rounded-xl border border-gray-200 dark:border-gray-700 text-sm font-semibold text-gray-700 dark:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmArchive(false);
+                  onDismiss?.(sample.id);
+                }}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-sm font-bold transition-colors"
+              >
+                Sí, archivar
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
+      )}
+
       {/* Icono ver detalles — aparece al hacer hover */}
       {onCardClick && (
         <div className="absolute top-2.5 right-2.5 opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none">
@@ -116,7 +166,7 @@ export const SampleGridCard = memo(function SampleGridCard({
         <div className="flex items-start gap-4 min-w-0">
           {/* Identificadores */}
           <div className="min-w-0 flex-shrink-0 space-y-0.5">
-            <p className="text-[9px] font-mono font-black text-indigo-500 dark:text-indigo-400 uppercase tracking-widest leading-none mb-1.5 select-none">Ticket <span className="text-sm">#{sample.id}</span></p>
+            <p className="text-[9px] font-mono font-black text-indigo-500 dark:text-indigo-400 uppercase tracking-widest leading-none mb-1.5 select-none">Ticket <span className="text-sm">#{sample.ticket || sample.id}</span></p>
             <div className="flex items-center gap-1 flex-wrap">
               <span className={`font-bold text-xs leading-tight ${sample.codigo_orden ? "text-indigo-600 dark:text-indigo-400" : "text-gray-800 dark:text-gray-200"}`}>
                 {sample.codigo_orden || sample.code}
@@ -201,7 +251,7 @@ export const SampleGridCard = memo(function SampleGridCard({
                 {onDismiss && (sample.status === "completed" || sample.status === "rejected" || sample.status === "cancelled") && (
                   <button
                     type="button"
-                    onClick={(e) => { e.stopPropagation(); onDismiss(sample.id); }}
+                    onClick={(e) => { e.stopPropagation(); setConfirmArchive(true); }}
                     className="p-1.5 rounded-lg bg-gray-100 dark:bg-gray-800 text-gray-500 dark:text-gray-400 hover:bg-amber-50 dark:hover:bg-amber-950/30 hover:text-amber-500 dark:hover:text-amber-400 transition-all"
                     title="Enviar al historial"
                   >
