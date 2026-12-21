@@ -5,6 +5,8 @@ import {
   PieChart, Pie, Cell, AreaChart, Area,
 } from "recharts";
 import { FlaskConical, CheckCircle2, XCircle, Loader2, TrendingUp, Clock } from "lucide-react";
+import { shortPersonName } from "../utils/personName";
+import { ANALYST_SHIFT_HOURS, groupLabel } from "../lib/analyst-shifts";
 
 const COLORS = {
   completadas: "#10b981",
@@ -28,10 +30,15 @@ const RANGE_OPTIONS = [
   { label: "90d", value: 90 },
 ];
 
-function Card({ title, children, className = "" }) {
+function Card({ title, subtitle, children, className = "" }) {
   return (
     <div className={`bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl p-5 shadow-sm dark:shadow-none ${className}`}>
-      {title && <p className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider mb-4">{title}</p>}
+      {(title || subtitle) && (
+        <div className="mb-4">
+          {title && <p className="text-xs font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wider">{title}</p>}
+          {subtitle && <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-1 leading-snug">{subtitle}</p>}
+        </div>
+      )}
       {children}
     </div>
   );
@@ -85,6 +92,7 @@ export default function Analytics() {
   const [stepFail, setStepFail]   = useState([]);
   const [analysts, setAnalysts]   = useState([]);
   const [turnos, setTurnos]       = useState([]);
+  const [analystShifts, setAnalystShifts] = useState([]);
   const [range, setRange]         = useState(30);
   const [loading, setLoading]     = useState(true);
 
@@ -98,14 +106,19 @@ export default function Analytics() {
       axios.get("/api/analytics/step-failures"),
       axios.get("/api/analytics/analyst-performance"),
       axios.get("/api/analytics/turno-distribution"),
-    ]).then(([s, t, tm, mf, sf, ap, tu]) => {
+      axios.get("/api/analytics/analyst-shift-performance"),
+    ]).then(([s, t, tm, mf, sf, ap, tu, ash]) => {
       setStatus(s.data);
       setTimeline(t.data);
       setTopMat(tm.data);
       setMatFail(mf.data);
       setStepFail(sf.data);
-      setAnalysts(ap.data);
+      setAnalysts(ap.data.map(r => ({ ...r, analista: shortPersonName(r.analista) })));
       setTurnos(tu.data);
+      setAnalystShifts(ash.data.map(r => ({
+        ...r,
+        label: `${r.grupo && r.grupo !== "Sin grupo" ? groupLabel(r.grupo) : "Sin grupo"} · ${r.turno} · ${shortPersonName(r.analista)}`,
+      })));
     }).catch(console.error).finally(() => setLoading(false));
   }, [range]);
 
@@ -225,7 +238,7 @@ export default function Analytics() {
                 <XAxis type="number" tick={{ fontSize: 10 }} tickLine={false} axisLine={false} allowDecimals={false} />
                 <YAxis type="category" dataKey="material" width={120} tick={{ fontSize: 10 }} tickLine={false} axisLine={false} />
                 <Tooltip content={<CustomTooltip />} />
-                <Bar dataKey="rechazadas" name="Rechazadas" fill={COLORS.rechazadas} radius={[0, 4, 4, 0]} />
+                <Bar dataKey="rechazadas" name="Rechazos" fill={COLORS.rechazadas} radius={[0, 4, 4, 0]} />
               </BarChart>
             </ResponsiveContainer>
           )}
@@ -285,6 +298,29 @@ export default function Analytics() {
           )}
         </Card>
       </div>
+
+      <Card
+        title="Rendimiento por analista × grupo × turno"
+        subtitle={`Grupo A/B/C/D/Mixto (manual) · Turno automático: ${ANALYST_SHIFT_HOURS}`}
+        className="mt-5"
+      >
+        {analystShifts.length === 0 ? (
+          <p className="text-center text-xs text-gray-400 py-8">Sin datos</p>
+        ) : (
+          <ResponsiveContainer width="100%" height={Math.max(220, analystShifts.length * 48)}>
+            <BarChart data={analystShifts} layout="vertical" margin={{ top: 0, right: 16, left: 8, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#e5e7eb" className="dark:stroke-gray-800" />
+              <XAxis type="number" tick={{ fontSize: 10 }} tickLine={false} axisLine={false} allowDecimals={false} />
+              <YAxis type="category" dataKey="label" width={180} tick={{ fontSize: 9 }} tickLine={false} axisLine={false} />
+              <Tooltip content={<CustomTooltip />} />
+              <Legend iconSize={8} wrapperStyle={{ fontSize: 11 }} />
+              <Bar dataKey="completadas" name="Completadas" fill={COLORS.completadas} radius={[0, 0, 0, 0]} />
+              <Bar dataKey="rechazadas"  name="Rechazadas"  fill={COLORS.rechazadas}  radius={[0, 0, 0, 0]} />
+              <Bar dataKey="en_proceso"  name="En proceso"  fill={COLORS.en_proceso}  radius={[0, 4, 4, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        )}
+      </Card>
 
     </div>
   );

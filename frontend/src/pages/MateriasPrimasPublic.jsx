@@ -1,9 +1,8 @@
 import { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import axios from "axios";
-import { ChevronLeft, Package, Plus, X, Clock, Loader2, CheckCircle2, XCircle, Ban, Sun, Moon } from "lucide-react";
+import { ChevronLeft, Package, Plus, X, Clock, Loader2, CheckCircle2, XCircle, Ban } from "lucide-react";
 import LookupField from "../components/LookupField";
-import { useTheme } from "../context/ThemeContext";
 
 const TURNOS = ["T1", "T2", "T3", "Mixto"];
 
@@ -30,7 +29,6 @@ const EMPTY_DISPLAY = { materialDisplay: "", empleadoDisplay: "" };
 
 export default function MateriasPrimasPublic() {
   const navigate = useNavigate();
-  const { dark, toggle } = useTheme();
   const [tickets, setTickets]         = useState([]);
   const [loading, setLoading]         = useState(true);
   const [showModal, setShowModal]     = useState(false);
@@ -68,24 +66,21 @@ export default function MateriasPrimasPublic() {
   };
 
   return (
-    <div className={`min-h-screen bg-slate-100 dark:bg-gray-950 ${dark ? "dark" : ""}`}>
+    <div className="min-h-screen bg-slate-100">
       {/* ─── Header ─────────────────────────────────────────────── */}
-      <header className="bg-white dark:bg-gray-900 border-b-2 border-gray-200 dark:border-gray-700 shadow-sm sticky top-0 z-10">
-        <div className="max-w-3xl mx-auto px-4 py-4 flex items-center gap-4">
-          <button onClick={() => navigate("/")}
-            className="flex items-center gap-1 px-3 py-2 rounded-full border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-sm font-medium text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-700 active:scale-95 transition-all min-h-[44px]">
+      <header className="bg-white border-b border-slate-200 shadow-sm shadow-slate-200/60 sticky top-0 z-10 h-16">
+        <div className="max-w-3xl mx-auto h-full px-4 flex items-center gap-3">
+          <button onClick={() => navigate("/inicio")}
+            className="flex items-center gap-1 px-3 h-10 rounded-full border border-gray-300 bg-white text-sm font-medium text-gray-600 hover:bg-gray-50 active:scale-95 transition-all">
             <ChevronLeft size={16} /> Inicio
           </button>
           <div className="w-10 h-10 rounded-xl bg-emerald-600 flex items-center justify-center flex-shrink-0">
             <Package size={20} className="text-white" />
           </div>
-          <h1 className="font-black text-gray-900 dark:text-gray-50 text-xl flex-1">Materias Primas</h1>
-          <button onClick={toggle} className="p-3 rounded-xl border-2 border-gray-200 dark:border-gray-700 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 active:scale-95 transition-all min-w-[48px] min-h-[48px] flex items-center justify-center">
-            {dark ? <Sun size={20} className="text-amber-400" /> : <Moon size={20} className="text-indigo-500" />}
-          </button>
+          <h1 className="font-black text-gray-900 text-xl flex-1">Materias Primas</h1>
           <button onClick={() => { setShowModal(true); setError(""); setSuccessCode(""); }}
-            className="flex items-center gap-2 px-5 py-3 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-2xl text-base font-bold transition-all shadow-md min-h-[48px]">
-            <Plus size={20} /> Nueva solicitud
+            className="flex items-center gap-2 px-4 h-10 bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white rounded-xl text-sm font-bold transition-all shadow-md">
+            <Plus size={18} /> Nueva solicitud
           </button>
         </div>
       </header>

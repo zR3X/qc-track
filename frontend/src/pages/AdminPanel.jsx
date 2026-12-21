@@ -5,11 +5,13 @@ import {
   ShieldCheck, Download, ChevronLeft, ChevronRight, ChevronDown, ChevronUp,
   PlusCircle, RefreshCw, Ban, CheckCircle, XCircle, ArrowRight,
   Filter, X, Activity, Calendar, TrendingDown, FlaskConical, User, Pencil, Check,
-  Droplets, Package, Beaker
+  Droplets, Package, Beaker, Unlock, PencilLine
 } from "lucide-react";
 import { useNavActions } from "../context/NavActionsContext";
 import SearchBar from "../components/SearchBar";
+import TicketEditEvidence from "../components/TicketEditEvidence";
 import { fmtDateTime } from "../utils/date";
+import { ANALYST_GROUPS, groupLabel } from "../lib/analyst-shifts";
 
 function TabButton({ active, onClick, icon: Icon, label }) {
   return (
@@ -28,15 +30,14 @@ function TabButton({ active, onClick, icon: Icon, label }) {
 function UsersTab({ listSearch = "" }) {
   const [users,      setUsers]      = useState([]);
   const [showForm,   setShowForm]   = useState(false);
-  const [form,       setForm]       = useState({ username: "", password: "", role: "analyst", name: "" });
+  const [form,       setForm]       = useState({ name: "", role: "analyst", pin: "", analyst_group: "" });
   const [error,      setError]      = useState("");
   const [loading,    setLoading]    = useState(false);
-  const [showPw,     setShowPw]     = useState(false);
   const [editingId,  setEditingId]  = useState(null);
   const [editForm,   setEditForm]   = useState({});
   const [editError,  setEditError]  = useState("");
   const [editLoad,   setEditLoad]   = useState(false);
-  const [showEditPw, setShowEditPw] = useState(false);
+  const [showEditPin, setShowEditPin] = useState(false);
 
   const fetchUsers = async () => {
     const res = await axios.get("/api/users");
@@ -46,9 +47,15 @@ function UsersTab({ listSearch = "" }) {
 
   const startEdit = (u) => {
     setEditingId(u.id);
-    setEditForm({ name: u.name, username: u.username, role: u.role, password: "" });
+    setEditForm({
+      name: u.name,
+      username: u.username,
+      role: u.role,
+      pin: u.pin || "",
+      analyst_group: u.analyst_group || "",
+    });
     setEditError("");
-    setShowEditPw(false);
+    setShowEditPin(false);
   };
 
   const cancelEdit = () => { setEditingId(null); setEditError(""); };
@@ -57,8 +64,13 @@ function UsersTab({ listSearch = "" }) {
     e.preventDefault();
     setEditLoad(true); setEditError("");
     try {
-      const payload = { name: editForm.name, username: editForm.username, role: editForm.role };
-      if (editForm.password) payload.password = editForm.password;
+      const payload = {
+        name: editForm.name,
+        username: editForm.username,
+        role: editForm.role,
+        analyst_group: editForm.role === "analyst" ? (editForm.analyst_group || "") : "",
+      };
+      if (editForm.pin) payload.pin = String(editForm.pin).trim();
       await axios.put(`/api/users/${editingId}`, payload);
       setEditingId(null);
       fetchUsers();
@@ -70,8 +82,14 @@ function UsersTab({ listSearch = "" }) {
     e.preventDefault();
     setLoading(true); setError("");
     try {
-      await axios.post("/api/users", form);
-      setForm({ username: "", password: "", role: "analyst", name: "" });
+      const payload = {
+        name: form.name,
+        role: form.role,
+        analyst_group: form.role === "analyst" ? (form.analyst_group || "") : "",
+      };
+      if (form.pin.trim()) payload.pin = form.pin.trim();
+      await axios.post("/api/users", payload);
+      setForm({ name: "", role: "analyst", pin: "", analyst_group: "" });
       setShowForm(false);
       fetchUsers();
     } catch (err) { setError(err.response?.data?.error || "Error"); }
@@ -86,13 +104,17 @@ function UsersTab({ listSearch = "" }) {
   const ROLE_COLORS = {
     admin:      "text-purple-600 dark:text-purple-400 bg-purple-50 dark:bg-purple-950 border-purple-300 dark:border-purple-800",
     analyst:    "text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950 border-blue-300 dark:border-blue-800",
+    jefe_turno: "text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950 border-amber-300 dark:border-amber-800",
+    gerente:    "text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950 border-emerald-300 dark:border-emerald-800",
   };
+  const ROLE_LABELS = { admin: "admin", analyst: "analyst", jefe_turno: "jefe de turno", gerente: "gerente de producción" };
 
   const q = listSearch.trim().toLowerCase();
   const filteredUsers = q
     ? users.filter(u =>
         (u.name || "").toLowerCase().includes(q) ||
         (u.username || "").toLowerCase().includes(q) ||
+        (u.pin || "").toLowerCase().includes(q) ||
         (u.role || "").toLowerCase().includes(q))
     : users;
 
@@ -109,6 +131,9 @@ function UsersTab({ listSearch = "" }) {
       {showForm && (
         <form onSubmit={handleCreate} className="bg-gray-50 dark:bg-gray-800/50 border border-gray-200 dark:border-gray-700 rounded-xl p-4 mb-4 animate-slide-up">
           <h4 className="text-sm font-semibold text-gray-900 dark:text-white mb-3">Nuevo Usuario</h4>
+          <p className="text-xs text-gray-500 dark:text-gray-400 mb-3">
+            Si dejas el PIN vacío se asigna automáticamente (admin → 1122 si está libre; resto → siguiente 002, 003…).
+          </p>
           {error && <p className="mb-3 text-xs text-red-600 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border border-red-300 dark:border-red-800 rounded px-3 py-1.5">{error}</p>}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -117,32 +142,42 @@ function UsersTab({ listSearch = "" }) {
                 className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500 placeholder-gray-400 dark:placeholder-gray-600" />
             </div>
             <div>
-              <label className="text-xs text-gray-500 dark:text-gray-400 block mb-1">Usuario *</label>
-              <input value={form.username} onChange={e => setForm(f => ({ ...f, username: e.target.value }))} placeholder="username"
-                className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500 placeholder-gray-400 dark:placeholder-gray-600" />
-            </div>
-            <div>
-              <label className="text-xs text-gray-500 dark:text-gray-400 block mb-1">Contraseña *</label>
-              <div className="relative">
-                <input type={showPw ? "text" : "password"} value={form.password} onChange={e => setForm(f => ({ ...f, password: e.target.value }))} placeholder="••••••••"
-                  className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-3 py-2 pr-8 text-sm focus:outline-none focus:border-indigo-500 placeholder-gray-400 dark:placeholder-gray-600" />
-                <button type="button" onClick={() => setShowPw(!showPw)} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
-                  {showPw ? <EyeOff size={14} /> : <Eye size={14} />}
-                </button>
-              </div>
-            </div>
-            <div>
               <label className="text-xs text-gray-500 dark:text-gray-400 block mb-1">Rol *</label>
-              <select value={form.role} onChange={e => setForm(f => ({ ...f, role: e.target.value }))}
+              <select value={form.role} onChange={e => setForm(f => ({ ...f, role: e.target.value, analyst_group: e.target.value === "analyst" ? f.analyst_group : "" }))}
                 className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500">
                 <option value="analyst">Analista</option>
                 <option value="admin">Administrador</option>
+                <option value="jefe_turno">Jefe de turno</option>
+                <option value="gerente">Gerente de producción</option>
               </select>
+            </div>
+            {form.role === "analyst" && (
+              <div>
+                <label className="text-xs text-gray-500 dark:text-gray-400 block mb-1">Grupo lab (opcional)</label>
+                <select value={form.analyst_group} onChange={e => setForm(f => ({ ...f, analyst_group: e.target.value }))}
+                  className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500">
+                  <option value="">Lo elige al iniciar sesión</option>
+                  {ANALYST_GROUPS.map((g) => (
+                    <option key={g.id} value={g.id}>{g.label}</option>
+                  ))}
+                </select>
+                <p className="mt-1 text-[11px] text-gray-400 dark:text-gray-500">El turno (Matutino/Vespertino/Nocturno) se pone solo según la hora.</p>
+              </div>
+            )}
+            <div>
+              <label className="text-xs text-gray-500 dark:text-gray-400 block mb-1">PIN <span className="normal-case text-gray-400">(opcional)</span></label>
+              <input
+                inputMode="numeric"
+                value={form.pin}
+                onChange={e => setForm(f => ({ ...f, pin: e.target.value.replace(/\D/g, "").slice(0, 8) }))}
+                placeholder="Auto"
+                className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-3 py-2 text-sm focus:outline-none focus:border-indigo-500 placeholder-gray-400 dark:placeholder-gray-600 tracking-widest font-semibold"
+              />
             </div>
           </div>
           <div className="flex gap-2 mt-3">
             <button type="button" onClick={() => setShowForm(false)} className="flex-1 bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-300 py-1.5 rounded-lg text-sm font-medium transition-all">Cancelar</button>
-            <button type="submit" disabled={loading || !form.name || !form.username || !form.password}
+            <button type="submit" disabled={loading || !form.name}
               className="flex-1 bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white py-1.5 rounded-lg text-sm font-semibold transition-all flex items-center justify-center gap-2">
               {loading ? <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" /> : null} Crear
             </button>
@@ -157,18 +192,32 @@ function UsersTab({ listSearch = "" }) {
               ? "bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-800"
               : "bg-gray-50 dark:bg-gray-900/50 border-gray-200 dark:border-gray-800/50 opacity-60"}`}>
 
-            {/* Fila principal */}
             <div className="flex items-center justify-between p-4">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-full bg-indigo-600 flex items-center justify-center text-sm font-bold text-white flex-shrink-0">
                   {u.name[0].toUpperCase()}
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <p className="font-semibold text-gray-900 dark:text-white text-sm">{u.name}</p>
                     <span className={`text-xs px-1.5 py-0.5 rounded-full border ${ROLE_COLORS[u.role] || "text-gray-600 dark:text-gray-400 bg-gray-100 dark:bg-gray-800 border-gray-200 dark:border-gray-700"}`}>
-                      {u.role}
+                      {ROLE_LABELS[u.role] || u.role}
                     </span>
+                    {u.role === "analyst" && u.analyst_group && (
+                      <span className="text-xs font-semibold px-1.5 py-0.5 rounded-full border border-teal-200 dark:border-teal-800 bg-teal-50 dark:bg-teal-950/40 text-teal-700 dark:text-teal-300">
+                        {groupLabel(u.analyst_group)}
+                      </span>
+                    )}
+                    {u.role === "analyst" && u.analyst_shift && (
+                      <span className="text-xs font-semibold px-1.5 py-0.5 rounded-full border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                        {u.analyst_shift}
+                      </span>
+                    )}
+                    {u.pin && (
+                      <span className="text-xs font-mono font-bold tracking-wider px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
+                        PIN {u.pin}
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-gray-400 dark:text-gray-500">@{u.username}</p>
                 </div>
@@ -192,7 +241,6 @@ function UsersTab({ listSearch = "" }) {
               </div>
             </div>
 
-            {/* Formulario de edición inline */}
             {editingId === u.id && (
               <form onSubmit={handleEdit} className="border-t border-gray-100 dark:border-gray-800 bg-gray-50 dark:bg-gray-800/40 px-4 py-3">
                 {editError && (
@@ -205,28 +253,45 @@ function UsersTab({ listSearch = "" }) {
                       className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-indigo-500" />
                   </div>
                   <div>
-                    <label className="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider block mb-1">Usuario</label>
+                    <label className="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider block mb-1">Usuario (interno)</label>
                     <input value={editForm.username} onChange={e => setEditForm(f => ({ ...f, username: e.target.value }))}
                       className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-indigo-500" />
                   </div>
                   <div>
                     <label className="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider block mb-1">Rol</label>
-                    <select value={editForm.role} onChange={e => setEditForm(f => ({ ...f, role: e.target.value }))}
+                    <select value={editForm.role} onChange={e => setEditForm(f => ({ ...f, role: e.target.value, analyst_group: e.target.value === "analyst" ? f.analyst_group : "" }))}
                       className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-indigo-500">
                       <option value="analyst">Analista</option>
                       <option value="admin">Administrador</option>
+                      <option value="jefe_turno">Jefe de turno</option>
+                      <option value="gerente">Gerente de producción</option>
                     </select>
                   </div>
+                  {editForm.role === "analyst" && (
+                    <div>
+                      <label className="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider block mb-1">Grupo lab actual</label>
+                      <select value={editForm.analyst_group || ""} onChange={e => setEditForm(f => ({ ...f, analyst_group: e.target.value }))}
+                        className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-2.5 py-1.5 text-xs focus:outline-none focus:border-indigo-500">
+                        <option value="">Sin grupo</option>
+                        {ANALYST_GROUPS.map((g) => (
+                          <option key={g.id} value={g.id}>{g.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <div>
-                    <label className="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider block mb-1">Nueva contraseña <span className="normal-case">(opcional)</span></label>
+                    <label className="text-[10px] text-gray-400 dark:text-gray-500 uppercase tracking-wider block mb-1">PIN</label>
                     <div className="relative">
-                      <input type={showEditPw ? "text" : "password"} value={editForm.password}
-                        onChange={e => setEditForm(f => ({ ...f, password: e.target.value }))}
-                        placeholder="Sin cambios"
-                        className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-2.5 py-1.5 pr-7 text-xs focus:outline-none focus:border-indigo-500 placeholder-gray-400 dark:placeholder-gray-600" />
-                      <button type="button" onClick={() => setShowEditPw(v => !v)}
+                      <input
+                        type={showEditPin ? "text" : "password"}
+                        inputMode="numeric"
+                        value={editForm.pin}
+                        onChange={e => setEditForm(f => ({ ...f, pin: e.target.value.replace(/\D/g, "").slice(0, 8) }))}
+                        className="w-full bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 text-gray-900 dark:text-white rounded-lg px-2.5 py-1.5 pr-7 text-xs focus:outline-none focus:border-indigo-500 tracking-widest font-semibold"
+                      />
+                      <button type="button" onClick={() => setShowEditPin(v => !v)}
                         className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300">
-                        {showEditPw ? <EyeOff size={12} /> : <Eye size={12} />}
+                        {showEditPin ? <EyeOff size={12} /> : <Eye size={12} />}
                       </button>
                     </div>
                   </div>
@@ -321,6 +386,9 @@ function StepsTab({ listSearch = "" }) {
 const ACTION_META = {
   muestra_creada:                     { label: "Muestra creada",   color: "bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 border-emerald-300 dark:border-emerald-700", Icon: PlusCircle },
   paso_actualizado:                   { label: "Paso actualizado", color: "bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-400 border-blue-300 dark:border-blue-700",                 Icon: RefreshCw },
+  resultado_corregido:                { label: "Resultado corregido", color: "bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-400 border-violet-300 dark:border-violet-700", Icon: Pencil },
+  ticket_editado:                     { label: "Ticket editado (jefe/gerente)", color: "bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700", Icon: PencilLine },
+  edicion_desbloqueada:               { label: "Edición desbloqueada", color: "bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700", Icon: Unlock },
   reintento_iniciado:                 { label: "Reintento",        color: "bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-400 border-amber-300 dark:border-amber-700",           Icon: RefreshCw },
   muestra_cancelada:                  { label: "Cancelada",        color: "bg-red-100 dark:bg-red-950 text-red-700 dark:text-red-400 border-red-300 dark:border-red-700",                       Icon: Ban },
   muestra_reactivada:                 { label: "Reactivada",       color: "bg-indigo-100 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-400 border-indigo-300 dark:border-indigo-700",   Icon: RefreshCw },
@@ -380,7 +448,7 @@ function KpiCard({ label, value, sub, color, icon: Icon, loading: isLoading }) {
 
 function exportToCSV(entries) {
   const headers = [
-    "ID", "Ticket", "Fase", "Acción", "Paso",
+    "ID", "Ticket", "Etapa", "Acción", "Paso",
     "Estado anterior", "Estado nuevo",
     "Usuario", "Rol usuario",
     "No. Empleado", "Operador", "Planta", "Turno", "Orden de trabajo",
@@ -432,7 +500,9 @@ function AuditEventRow({ entry }) {
   const title =
     entry.accion === "paso_actualizado"
       ? (entry.nombre_paso || "Paso")
-      : meta.label;
+      : entry.accion === "resultado_corregido" && entry.nombre_paso
+        ? `${meta.label} · ${entry.nombre_paso}`
+        : meta.label;
   const who = entry.usuario_nombre || "Sistema";
 
   return (
@@ -464,7 +534,14 @@ function AuditEventRow({ entry }) {
           </div>
         )}
 
-        {entry.notas && (
+        {entry.accion === "ticket_editado" ? (
+          <TicketEditEvidence
+            notes={entry.notas}
+            by={{ name: entry.usuario_nombre, role: entry.usuario_rol }}
+            compact
+            className="mt-1.5 max-w-2xl"
+          />
+        ) : entry.notas && (
           <p className="mt-1 text-[11px] text-gray-600 dark:text-gray-300 leading-snug border-l-2 border-indigo-200 dark:border-indigo-800 pl-2">
             {entry.notas}
           </p>
@@ -701,7 +778,7 @@ function AuditTab() {
         <p className="text-xs text-gray-400 dark:text-gray-500">
           {loading
             ? "Cargando..."
-            : `${data.total.toLocaleString()} ticket${data.total === 1 ? "" : "s"} · clic para ver historial por fase`}
+            : `${data.total.toLocaleString()} ticket${data.total === 1 ? "" : "s"} · clic para ver historial por etapa`}
         </p>
         {data.pages > 1 && (
           <p className="text-xs text-gray-400 dark:text-gray-500">Página {page} de {data.pages}</p>
@@ -809,7 +886,7 @@ function AuditTab() {
                             ? <ChevronUp size={12} className="text-indigo-500 flex-shrink-0" />
                             : <ChevronDown size={12} className="text-gray-400 flex-shrink-0" />}
                           <span className="text-[11px] font-black uppercase tracking-[0.14em] text-gray-700 dark:text-gray-200">
-                            Fase {ph.fase}
+                            Etapa {ph.fase}
                           </span>
                           {ph.muestra_codigo && (
                             <span className="text-[10px] font-mono text-gray-400 dark:text-gray-500">

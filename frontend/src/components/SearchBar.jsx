@@ -297,7 +297,7 @@ export default function SearchBar({
   };
 
   return (
-    <div className="relative flex items-center gap-2 w-full max-w-2xl" ref={filterRef}>
+    <div className="relative flex items-center gap-2 w-full min-w-0" ref={filterRef}>
       {/* Selector de planta — dropdown personalizado */}
       {showPlantaFilter && (
         <PlantaDropdown
@@ -348,7 +348,7 @@ export default function SearchBar({
 
       {/* Panel de filtros */}
       {showFilters && (
-        <div className="absolute top-full mt-2 right-0 w-80 bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl shadow-2xl shadow-black/10 dark:shadow-black/40 z-50 overflow-hidden animate-slide-up">
+        <div className="absolute top-full mt-2 right-0 w-80 max-w-[calc(100vw-1.5rem)] bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-2xl shadow-2xl shadow-black/10 dark:shadow-black/40 z-50 overflow-hidden animate-slide-up">
           {/* Header */}
           <div className="flex items-center justify-between px-4 pt-4 pb-3">
             <div className="flex items-center gap-2">

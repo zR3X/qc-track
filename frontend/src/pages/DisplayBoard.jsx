@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import axios from "axios";
 import { getSocket } from "../lib/socket";
+import { RESTORE_FULLSCREEN_KEY } from "../lib/app-version";
 
 /* ─── CSS animations ─────────────────────────────────────────────────────── */
 const STYLES = `
@@ -22,24 +23,25 @@ const STYLES = `
   .live-dot { animation: blink-dot 1.4s ease-in-out infinite; }
   .msg-alert { animation: msg-pulse 1.5s ease-in-out infinite; }
   .ctrl-btn {
-    width: 30px; height: 30px; border-radius: 50%;
-    border: 1px solid #e0e4f0; background: #f8f9fd;
-    color: #4f46e5; font-weight: 900; font-size: 1.1rem;
+    width: 22px; height: 22px; border-radius: 50%;
+    border: 1px solid #e0e4f0; background: #fff;
+    color: #4f46e5; font-weight: 900; font-size: 0.85rem;
     cursor: pointer; display: flex; align-items: center; justify-content: center;
-    transition: background .15s;
+    transition: background .15s; flex-shrink: 0;
   }
   .ctrl-btn:hover { background: #eef0ff; }
   .tv-btn {
-    display: flex; align-items: center; gap: 6px;
-    padding: 6px 14px; border-radius: 8px; border: 1.5px solid;
-    font-size: 0.72rem; font-weight: 700; letter-spacing: 0.08em;
+    display: flex; align-items: center; gap: 4px;
+    padding: 3px 9px; border-radius: 6px; border: 1.5px solid;
+    font-size: 0.62rem; font-weight: 700; letter-spacing: 0.06em;
     cursor: pointer; transition: all .18s;
   }
 `;
 
 /* ─── Plantas del footer (presencia operadores) ──────────────────────────── */
 const PLANTAS = [
-  { key: "HIDROGENACION",   label: "HIDROGENACIÓN" },
+  { key: "HIDROGENACION (H-1, H-2, H-3)", label: "HIDROGENACIÓN (H-1, H-2, H-3)" },
+  { key: "HIDROGENACION (H-4, H-5, D-3)", label: "HIDROGENACIÓN (H-4, H-5, D-3)" },
   { key: "MULTIPROPOSITOS", label: "MULTIPROPÓSITOS" },
   { key: "NITRILOS",        label: "NITRILOS" },
   { key: "QUATERNARIOS",    label: "QUATERNARIOS" },
@@ -70,31 +72,74 @@ function samplesFingerprint(rows = []) {
         s.order_code,
         s.plant,
         s.shift,
+        s.reactor,
+        s.fase,
         s.updated_at,
       ].join(":")
     )
     .join("|");
 }
 
-const PRESENCE_TIMEOUT_MS = 2 * 60 * 1000;
+const PRESENCE_TIMEOUT_MS = 60 * 1000;
 
 /* ─── Helpers ─────────────────────────────────────────────────────────────── */
 const STATUS_META = {
-  pendiente:  { label: "PENDIENTE",  text: "#b45309", border: "#f59e0b", bg: "#fffbeb" },
-  en_proceso: { label: "EN PROCESO", text: "#1d4ed8", border: "#3b82f6", bg: "#eff6ff" },
-  completada: { label: "COMPLETADA", text: "#065f46", border: "#10b981", bg: "#ecfdf5" },
-  rechazada:  { label: "RECHAZADA",  text: "#991b1b", border: "#ef4444", bg: "#fef2f2" },
+  pendiente:  { label: "PENDIENTE",  text: "#b45309", border: "#f59e0b", bg: "#fffbeb", solid: "#d97706", row: "#FFF8E8", rowAlt: "#FFF1D0" },
+  en_proceso: { label: "EN PROCESO", text: "#1d4ed8", border: "#3b82f6", bg: "#eff6ff", solid: "#2563eb", row: "#EDF4FF", rowAlt: "#DCE9FF" },
+  completada: { label: "COMPLETADA", text: "#065f46", border: "#10b981", bg: "#ecfdf5", solid: "#059669", row: "#ECF9F2", rowAlt: "#D8F3E6" },
+  rechazada:  { label: "RECHAZADA",  text: "#991b1b", border: "#ef4444", bg: "#fef2f2", solid: "#dc2626", row: "#FEF2F2", rowAlt: "#FCE4E4" },
 };
+
+function formatCode(val) {
+  const s = String(val || "").replace(/\s/g, "");
+  if (!s) return "";
+  return s.replace(/(\d{4})(?=\d)/g, "$1 ");
+}
 
 function elapsed(dateStr) {
   if (!dateStr) return "—";
   const d = new Date(String(dateStr).replace(" ", "T") + (String(dateStr).includes("Z") ? "" : "Z"));
   const s = Math.max(0, Math.floor((Date.now() - d.getTime()) / 1000));
-  if (s < 60)   return `${s}s`;
-  if (s < 3600) return `${Math.floor(s / 60)}m`;
+  if (s < 60)   return `${String(s).padStart(2, " ")}s`;
+  if (s < 3600) return `${String(Math.floor(s / 60)).padStart(3, " ")}m`;
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
-  return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  return `${String(h).padStart(3, " ")}h ${String(m).padStart(2, "0")}m`;
+}
+
+/** Completadas solo se muestran 1 min en el tablero */
+const DONE_VISIBLE_MS = 60 * 1000;
+
+function parseSampleDate(dateStr) {
+  if (!dateStr) return null;
+  const d = new Date(String(dateStr).replace(" ", "T") + (String(dateStr).includes("Z") ? "" : "Z"));
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function activityTs(s) {
+  const d = parseSampleDate(s?.updated_at || s?.created_at);
+  return d ? d.getTime() : 0;
+}
+
+/** Más reciente arriba — cascada por última actividad. */
+function sortByActivity(list) {
+  return [...list].sort((a, b) => {
+    const diff = activityTs(b) - activityTs(a);
+    if (diff !== 0) return diff;
+    return Number(b.id) - Number(a.id);
+  });
+}
+
+function isVisibleOnDisplay(s, nowMs = Date.now()) {
+  // Cancelados nunca, aunque tengan mensajes sin leer
+  if (s?.status === "cancelada" || s?.status === "cancelled") return false;
+  // Con mensajes del operador sin leer se queda aunque ya esté completada o rechazada
+  if ((Number(s?.unread_chat) || 0) > 0) return true;
+  if (s?.status === "rechazada" || s?.status === "rejected") return false;
+  if (s?.status !== "completada") return true;
+  const d = parseSampleDate(s.updated_at);
+  if (!d) return false;
+  return nowMs - d.getTime() < DONE_VISIBLE_MS;
 }
 
 function useClock() {
@@ -135,6 +180,124 @@ const IconMsg = ({ size = 18 }) => (
     <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
   </svg>
 );
+const IconBox = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/>
+    <path d="M3.27 6.96L12 12.01l8.73-5.05M12 22.08V12"/>
+  </svg>
+);
+const IconBarcode = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M3 5v14M7 5v14M11 5v10M15 5v14M19 5v14M21 5v14"/>
+  </svg>
+);
+const IconFile = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M16 13H8M16 17H8M10 9H8"/>
+  </svg>
+);
+const IconTruck = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M1 3h15v13H1zM16 8h4l3 3v5h-7V8z"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>
+  </svg>
+);
+const IconFlask = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M9 3h6M10 3v7.5L4.5 19a2 2 0 0 0 1.7 3h12a2 2 0 0 0 1.7-3L14 10.5V3"/>
+  </svg>
+);
+const IconCheckCircle = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="10"/><path d="M9 12l2 2 4-4"/>
+  </svg>
+);
+const IconRefresh = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M23 4v6h-6M1 20v-6h6"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+  </svg>
+);
+const IconClock = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>
+  </svg>
+);
+const IconFactory = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M2 20V10l6 4V10l6 4V4h8v16H2z"/>
+  </svg>
+);
+const IconGear = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+  </svg>
+);
+const IconHash = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M4 9h16M4 15h16M10 3L8 21M16 3l-2 18"/>
+  </svg>
+);
+const IconReactor = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="8"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/>
+  </svg>
+);
+const IconLayers = ({ size = 14 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+    <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+  </svg>
+);
+
+const PLANT_DOT = {
+  "HIDROGENACION (H-1, H-2, H-3)": "#3b82f6",
+  "HIDROGENACION (H-4, H-5, D-3)": "#0ea5e9",
+  MULTIPROPOSITOS: "#22c55e",
+  NITRILOS: "#06b6d4",
+  QUATERNARIOS: "#a855f7",
+  MEZCLADORES: "#f59e0b",
+  DESTILACION: "#ef4444",
+  ENVASADOS: "#64748b",
+};
+
+function plantDotColor(plant) {
+  const key = normalizePlant(plant);
+  return PLANT_DOT[key] || "#6366f1";
+}
+
+function stepIcon(stepName = "") {
+  const n = String(stepName).toLowerCase();
+  if (n.includes("entrega")) return IconTruck;
+  if (n.includes("an") && n.includes("lisis")) return IconFlask;
+  if (n.includes("resultado")) return IconCheckCircle;
+  if (n.includes("ingreso")) return IconBox;
+  return IconGear;
+}
+
+function Chip({ children, text, bg, border, icon: Icon, pad = "4px 12px", fontSize = "0.78rem", maxWidth }) {
+  return (
+    <span style={{
+      display: "inline-flex",
+      alignItems: "center",
+      gap: 6,
+      maxWidth: maxWidth || "100%",
+      fontSize,
+      fontWeight: 800,
+      color: text,
+      letterSpacing: "0.03em",
+      background: bg,
+      border: `1.5px solid ${border}`,
+      borderRadius: 999,
+      padding: pad,
+      lineHeight: 1.2,
+      whiteSpace: "nowrap",
+      overflow: "hidden",
+      textOverflow: "ellipsis",
+      verticalAlign: "middle",
+    }}>
+      {Icon ? <Icon size={13} /> : null}
+      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{children}</span>
+    </span>
+  );
+}
 const IconSoundOn = () => (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/>
@@ -255,6 +418,9 @@ export default function DisplayBoard() {
   const [scale,      setScale]      = useState(() => parseFloat(localStorage.getItem("display_scale") || "1"));
   const [tvMode,     setTvMode]     = useState(() => localStorage.getItem("display_tv") === "1");
   const [isFs,       setIsFs]       = useState(false);
+  const [restoreFs,  setRestoreFs]  = useState(() => {
+    try { return sessionStorage.getItem(RESTORE_FULLSCREEN_KEY) === "1"; } catch { return false; }
+  });
   const [presence,   setPresence]   = useState([]);
   const [soundOn,    setSoundOn]    = useState(() => localStorage.getItem("display_sound") === "1");
   const [alarmMsgIds, setAlarmMsgIds] = useState(() => new Set()); // IDs con mensaje pendiente (para alarma 30s)
@@ -265,6 +431,9 @@ export default function DisplayBoard() {
   const alarmMsgIdsRef = useRef(alarmMsgIds);
   const alarmSinceRef = useRef(new Map()); // id → cuándo se marcó pendiente (gracia vs API)
   const now = useClock();
+  const visibleSamples = sortByActivity(
+    samples.filter(s => isVisibleOnDisplay(s, now.getTime()))
+  );
 
   useEffect(() => { soundOnRef.current = soundOn; }, [soundOn]);
   useEffect(() => { samplesRef.current = samples; }, [samples]);
@@ -360,6 +529,22 @@ export default function DisplayBoard() {
     return () => document.removeEventListener("fullscreenchange", handler);
   }, []);
 
+  /* Tras una actualización automática: el navegador solo permite volver a pantalla completa con un gesto */
+  useEffect(() => {
+    if (!restoreFs) return undefined;
+    const onGesture = () => {
+      try { sessionStorage.removeItem(RESTORE_FULLSCREEN_KEY); } catch {}
+      setRestoreFs(false);
+      if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+    };
+    window.addEventListener("pointerdown", onGesture, true);
+    window.addEventListener("keydown", onGesture, true);
+    return () => {
+      window.removeEventListener("pointerdown", onGesture, true);
+      window.removeEventListener("keydown", onGesture, true);
+    };
+  }, [restoreFs]);
+
   /* Elapsed tick cada 30s */
   useEffect(() => {
     const id = setInterval(() => setTick(t => t + 1), 30000);
@@ -383,10 +568,12 @@ export default function DisplayBoard() {
     loadingRef.current = true;
     try {
       const { data } = await axios.get("/api/display/samples");
-      const normalized = (data || []).map(s => ({
-        ...s,
-        unread_chat: Number(s.unread_chat) || 0,
-      }));
+      const normalized = (data || [])
+        .map(s => ({
+          ...s,
+          unread_chat: Number(s.unread_chat) || 0,
+        }))
+        .filter(s => isVisibleOnDisplay(s));
       const fp = samplesFingerprint(normalized);
       if (fp === fingerprintRef.current) {
         setLastUpdate(new Date());
@@ -406,7 +593,7 @@ export default function DisplayBoard() {
       fingerprintRef.current = fp;
       prevRef.current = Object.fromEntries(normalized.map(s => [s.id, s]));
       setAnimIds(changed);
-      setSamples(normalized);
+      setSamples(sortByActivity(normalized));
       // Sincronizar IDs de alarma con el API (unread_chat)
       setAlarmMsgIds(prev => {
         const next = new Set(prev);
@@ -471,8 +658,7 @@ export default function DisplayBoard() {
 
   useEffect(() => {
     loadPresence();
-    // Respaldo lento; lo diario llega por socket presence-updated
-    const id = setInterval(loadPresence, 120000);
+    const id = setInterval(loadPresence, 30000);
     return () => clearInterval(id);
   }, [loadPresence]);
 
@@ -483,9 +669,11 @@ export default function DisplayBoard() {
       setPresence(prev => {
         let changed = false;
         const next = prev.map(p => {
-          const online = (now - (p.lastSeen || 0)) < PRESENCE_TIMEOUT_MS;
-          if (online !== p.online) changed = true;
-          return online === p.online ? p : { ...p, online };
+          if (!p.online) return p;
+          const still = (now - (p.lastSeen || 0)) < PRESENCE_TIMEOUT_MS;
+          if (still) return p;
+          changed = true;
+          return { ...p, online: false };
         });
         return changed ? next : prev;
       });
@@ -512,13 +700,14 @@ export default function DisplayBoard() {
         setSamples(prev => {
           const next = prev.map(s =>
             Number(s.id) === sampleId
-              ? { ...s, unread_chat: (Number(s.unread_chat) || 0) + 1 }
+              ? { ...s, unread_chat: (Number(s.unread_chat) || 0) + 1, updated_at: new Date().toISOString() }
               : s
           );
           if (!prev.some(s => Number(s.id) === sampleId)) return prev;
-          prevRef.current = Object.fromEntries(next.map(s => [s.id, s]));
-          fingerprintRef.current = samplesFingerprint(next);
-          return next;
+          const sorted = sortByActivity(next);
+          prevRef.current = Object.fromEntries(sorted.map(s => [s.id, s]));
+          fingerprintRef.current = samplesFingerprint(sorted);
+          return sorted;
         });
         setAnimIds(prev => new Set([...prev, sampleId]));
         setTimeout(() => setAnimIds(new Set()), 700);
@@ -547,7 +736,7 @@ export default function DisplayBoard() {
       const lastSeen = row.lastSeen || Date.now();
       setPresence(prev => {
         const others = prev.filter(x => normalizePlant(x.plant) !== plant);
-        return [...others, { plant, online: true, lastSeen }];
+        return [...others, { plant, online: !!row.online, lastSeen }];
       });
     };
 
@@ -582,65 +771,66 @@ export default function DisplayBoard() {
   const ss   = String(now.getSeconds()).padStart(2, "0");
   const date = `${DAYS[now.getDay()]} ${now.getDate()} ${MONTHS[now.getMonth()]} ${now.getFullYear()}`;
 
-  /* Columnas — ambas vistas muestran lo crítico para pared/TV */
+  /* Columnas — diseño card + chips */
   const COLS_NORMAL = [
-    { label: "Ticket",   w: "7%"  },
-    { label: "Material", w: "18%" },
-    { label: "Código",   w: "10%" },
-    { label: "Orden",    w: "11%" },
-    { label: "Paso",     w: "12%" },
-    { label: "Estado",   w: "12%" },
-    { label: "Msg",      w: "5%",  align: "center" },
-    { label: "Planta",   w: "13%" },
-    { label: "Tiempo",   w: "12%", align: "right" },
+    { key: "ticket",   label: "Ticket",   w: "6%",  Icon: IconHash },
+    { key: "material", label: "Material", w: "17%", Icon: IconFlask },
+    { key: "codigo",   label: "Código",   w: "9%",  Icon: IconBarcode },
+    { key: "orden",    label: "Orden",    w: "9%",  Icon: IconFile },
+    { key: "reactor",  label: "Reactor",  w: "8%",  Icon: IconReactor, align: "center" },
+    { key: "fase",     label: "Etapa",    w: "7%",  Icon: IconLayers, align: "center" },
+    { key: "paso",     label: "Paso",     w: "10%", Icon: IconGear },
+    { key: "estado",   label: "Estado",   w: "10%", Icon: IconRefresh },
+    { key: "msg",      label: "Msg",      w: "4%",  Icon: IconMsg, align: "center" },
+    { key: "planta",   label: "Planta",   w: "12%", Icon: IconFactory },
+    { key: "tiempo",   label: "Tiempo",   w: "8%",  Icon: IconClock, align: "right" },
   ];
   const COLS_TV = [
-    { label: "Ticket",   w: "8%"  },
-    { label: "Material", w: "20%" },
-    { label: "Código",   w: "11%" },
-    { label: "Orden",    w: "12%" },
-    { label: "Paso",     w: "13%" },
-    { label: "Estado",   w: "13%" },
-    { label: "Msg",      w: "6%",  align: "center" },
-    { label: "Tiempo",   w: "17%", align: "right" },
+    { key: "ticket",   label: "Ticket",   w: "7%",  Icon: IconHash },
+    { key: "material", label: "Material", w: "19%", Icon: IconFlask },
+    { key: "codigo",   label: "Código",   w: "10%", Icon: IconBarcode },
+    { key: "orden",    label: "Orden",    w: "10%", Icon: IconFile },
+    { key: "reactor",  label: "Reactor",  w: "9%",  Icon: IconReactor, align: "center" },
+    { key: "fase",     label: "Etapa",    w: "7%",  Icon: IconLayers, align: "center" },
+    { key: "paso",     label: "Paso",     w: "11%", Icon: IconGear },
+    { key: "estado",   label: "Estado",   w: "11%", Icon: IconRefresh },
+    { key: "msg",      label: "Msg",      w: "5%",  Icon: IconMsg, align: "center" },
+    { key: "tiempo",   label: "Tiempo",   w: "11%", Icon: IconClock, align: "right" },
   ];
-  const cols    = tvMode ? COLS_TV : COLS_NORMAL;
-  const colSpan = cols.length;
+  const cols     = tvMode ? COLS_TV : COLS_NORMAL;
+  const gridCols = cols.map(c => c.w).join(" ");
 
-  /* Filas compactas para caber más en TV; código/orden más grandes */
-  const rowPad    = tvMode ? "10px 16px" : "8px 14px";
-  const ticketSz  = tvMode ? "1.7rem"    : "1.35rem";
-  const productSz = tvMode ? "1.15rem"   : "0.95rem";
-  const codeSz    = tvMode ? "1.45rem"   : "1.25rem";
-  const orderSz   = tvMode ? "1.45rem"   : "1.25rem";
-  const timeSz    = tvMode ? "1.2rem"    : "1.05rem";
-  const plantSz   = tvMode ? "0.95rem"   : "0.85rem";
-  const shiftSz   = tvMode ? "0.85rem"   : "0.75rem";
-  const stepSz    = tvMode ? "1.15rem"   : "0.95rem";
-  const dotSz     = tvMode ? 12          : 10;
-  const badgePad  = tvMode ? "4px 12px"  : "3px 10px";
-  const badgeSz   = tvMode ? "0.8rem"    : "0.7rem";
-  const badgeDot  = tvMode ? 8           : 6;
-  const borderL   = tvMode ? "5px"       : "4px";
-  const emptyPad  = tvMode ? "120px 20px": "80px 20px";
-  const emptySz   = tvMode ? "1.4rem"    : "1rem";
-  const headPad   = tvMode ? "8px 16px"  : "7px 14px";
-  const headSz    = tvMode ? "0.7rem"    : "0.62rem";
+  const rowPad    = tvMode ? "5px 10px"  : "4px 8px";
+  const ticketSz  = tvMode ? "1.05rem"   : "0.95rem";
+  const orderSz   = tvMode ? "0.82rem"   : "0.76rem";
+  const productSz = orderSz;
+  const codeSz    = tvMode ? "0.8rem"    : "0.72rem";
+  const timeSz    = tvMode ? "0.8rem"    : "0.72rem";
+  const plantSz   = tvMode ? "0.7rem"    : "0.64rem";
+  const shiftSz   = tvMode ? "0.62rem"   : "0.58rem";
+  const stepSz    = tvMode ? "0.72rem"   : "0.66rem";
+  const badgePad  = tvMode ? "2px 8px"   : "2px 7px";
+  const badgeSz   = tvMode ? "0.62rem"   : "0.58rem";
+  const emptyPad  = tvMode ? "80px 20px" : "60px 20px";
+  const emptySz   = tvMode ? "1.1rem"    : "0.9rem";
+  const headPad   = tvMode ? "6px 8px"   : "5px 6px";
+  const headSz    = tvMode ? "0.55rem"   : "0.5rem";
+  const chipPad   = tvMode ? "2px 8px"   : "2px 7px";
 
   return (
     <>
       <style>{STYLES}</style>
 
-      <div style={{ height: `${(100 / scale).toFixed(4)}vh`, overflow: "hidden", background: "#f0f2f8", color: "#1e2840", fontFamily: "'Red Hat Display','Poppins',sans-serif", display: "flex", flexDirection: "column", zoom: scale }}>
+      <div style={{ height: `${(100 / scale).toFixed(4)}vh`, overflow: "hidden", background: "#fff", color: "#1e2840", fontFamily: "'Red Hat Display','Poppins',sans-serif", display: "flex", flexDirection: "column", zoom: scale }}>
 
-        {/* ── HEADER ── */}
-        <header style={{ background: "#fff", borderBottom: "2px solid #e4e8f4", padding: "0 2rem", height: tvMode ? "72px" : "64px", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0, boxShadow: "0 1px 8px rgba(99,102,241,0.07)", gap: 16 }}>
+        {/* ── HEADER compacto ── */}
+        <header style={{ background: "#fff", borderBottom: "1px solid #e4e8f4", padding: "0 0.85rem", height: tvMode ? "44px" : "40px", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0, gap: 10 }}>
 
           {/* Logo + TV toggle */}
-          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <div style={{ width: 10, height: 10, borderRadius: "50%", background: "#6366f1", boxShadow: "0 0 8px rgba(99,102,241,0.5)" }} />
-              <span style={{ fontWeight: 800, fontSize: tvMode ? "1.15rem" : "1rem", letterSpacing: "0.1em", color: "#4f46e5", textTransform: "uppercase" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <div style={{ width: 7, height: 7, borderRadius: "50%", background: "#6366f1" }} />
+              <span style={{ fontWeight: 800, fontSize: tvMode ? "0.82rem" : "0.75rem", letterSpacing: "0.08em", color: "#4f46e5", textTransform: "uppercase" }}>
                 QC Track
               </span>
             </div>
@@ -657,7 +847,7 @@ export default function DisplayBoard() {
               title={soundOn ? "Sonido activado" : "Activar sonido (requerido por el navegador)"}
             >
               {soundOn ? <IconSoundOn /> : <IconSoundOff />}
-              {soundOn ? "Sonido" : "Activar sonido"}
+              {soundOn ? "Sonido" : "Sonido"}
             </button>
 
             {/* Botón modo TV */}
@@ -671,7 +861,7 @@ export default function DisplayBoard() {
               }}
             >
               {tvMode ? <IconTV /> : <IconMonitor />}
-              {tvMode ? "Modo TV" : "Normal"}
+              {tvMode ? "TV" : "Normal"}
             </button>
 
             {/* Botón pantalla completa */}
@@ -686,149 +876,262 @@ export default function DisplayBoard() {
               title={isFs ? "Salir de pantalla completa" : "Pantalla completa (activa Modo TV)"}
             >
               {isFs ? <IconExitFullscreen /> : <IconFullscreen />}
-              {isFs ? "Salir" : "Completa"}
+              {isFs ? "Salir" : "Full"}
             </button>
+
+            {/* Zoom */}
+            <div style={{ display: "flex", alignItems: "center", gap: 3, border: "1px solid #e0e4f0", borderRadius: 999, padding: "1px 4px", background: "#f8f9fd" }}>
+              <button className="ctrl-btn" onClick={() => changeScale(-0.05)} title="Reducir zoom">−</button>
+              <span style={{ fontFamily: "'Red Hat Mono',monospace", fontSize: "0.62rem", fontWeight: 700, color: "#6b7aaa", minWidth: 30, textAlign: "center" }}>{Math.round(scale * 100)}%</span>
+              <button className="ctrl-btn" onClick={() => changeScale(+0.05)} title="Aumentar zoom">+</button>
+            </div>
           </div>
 
           {/* Título */}
           <div style={{ textAlign: "center", flex: 1 }}>
-            <p style={{ fontWeight: 700, fontSize: tvMode ? "0.85rem" : "0.7rem", letterSpacing: "0.22em", color: "#94a3b8", textTransform: "uppercase", lineHeight: 1 }}>
+            <p style={{ fontWeight: 700, fontSize: tvMode ? "0.68rem" : "0.58rem", letterSpacing: "0.16em", color: "#94a3b8", textTransform: "uppercase", lineHeight: 1, margin: 0 }}>
               Tablero de Muestras en Curso
             </p>
           </div>
 
           {/* Reloj */}
           <div style={{ textAlign: "right" }}>
-            <p style={{ fontFamily: "'Red Hat Mono',monospace", fontWeight: 600, fontSize: tvMode ? "1.7rem" : "1.35rem", color: "#1e2840", letterSpacing: "0.06em", lineHeight: 1 }}>
+            <p style={{ fontFamily: "'Red Hat Mono',monospace", fontWeight: 600, fontSize: tvMode ? "1.15rem" : "1rem", color: "#1e2840", letterSpacing: "0.04em", lineHeight: 1, margin: 0 }}>
               {hh}<span style={{ opacity: now.getSeconds() % 2 === 0 ? 1 : 0.25, transition: "opacity .1s" }}>:</span>{mm}<span style={{ opacity: now.getSeconds() % 2 === 0 ? 1 : 0.25, transition: "opacity .1s" }}>:</span>{ss}
             </p>
-            <p style={{ fontSize: tvMode ? "0.8rem" : "0.65rem", color: "#94a3b8", letterSpacing: "0.06em", marginTop: 3 }}>{date}</p>
+            <p style={{ fontSize: tvMode ? "0.58rem" : "0.52rem", color: "#94a3b8", letterSpacing: "0.04em", margin: "1px 0 0" }}>{date}</p>
           </div>
         </header>
 
-        {/* ── TABLA ── */}
-        <div style={{ flex: 1, overflowY: "auto" }}>
-          <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
-            <thead style={{ position: "sticky", top: 0, zIndex: 2 }}>
-              <tr style={{ background: "#e8ebf6", borderBottom: "2px solid #c9d0e8", boxShadow: "0 2px 6px rgba(30,40,64,0.06)" }}>
-                {cols.map(col => (
-                  <th
-                    key={col.label}
+        {/* ── TABLA full-bleed (sin card) ── */}
+        <div style={{
+          flex: 1,
+          minHeight: 0,
+          display: "flex",
+          flexDirection: "column",
+          background: "#fff",
+        }}>
+          <div style={{
+            flex: 1,
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "column",
+            background: "#fff",
+            overflow: "hidden",
+          }}>
+            {/* Header fijo */}
+            <div style={{
+              display: "grid",
+              gridTemplateColumns: gridCols,
+              alignItems: "center",
+              background: "#EEF1FA",
+              padding: headPad,
+              borderBottom: "1px solid #dfe4f0",
+              flexShrink: 0,
+              zIndex: 2,
+              position: "sticky",
+              top: 0,
+            }}>
+              {cols.map(col => {
+                const HIcon = col.Icon;
+                return (
+                  <div
+                    key={col.key}
                     style={{
-                      width: col.w,
-                      padding: headPad,
-                      textAlign: col.align || "left",
-                      fontSize: headSz,
-                      fontWeight: 800,
-                      letterSpacing: "0.16em",
-                      color: "#4a5a86",
-                      textTransform: "uppercase",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: col.align === "center" ? "center" : col.align === "right" ? "flex-end" : "flex-start",
+                      gap: 5,
+                      minWidth: 0,
+                      padding: "0 6px",
                     }}
                   >
-                    {col.label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
+                    {HIcon ? <span style={{ color: "#5b6b9a", display: "inline-flex", flexShrink: 0 }}><HIcon size={tvMode ? 14 : 12} /></span> : null}
+                    <span style={{
+                      fontSize: headSz,
+                      fontWeight: 800,
+                      letterSpacing: "0.12em",
+                      color: "#3d4d78",
+                      textTransform: "uppercase",
+                      whiteSpace: "nowrap",
+                    }}>
+                      {col.label}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
 
-            <tbody>
-              {samples.length === 0 ? (
-                <tr>
-                  <td colSpan={colSpan} style={{ padding: emptyPad, textAlign: "center", color: "#94a3b8", fontSize: emptySz, letterSpacing: "0.15em", fontWeight: 600 }}>
-                    — SIN MUESTRAS ACTIVAS —
-                  </td>
-                </tr>
-              ) : samples.map((s, idx) => {
-                const meta  = STATUS_META[s.status] || STATUS_META.pendiente;
+            {/* Cuerpo scroll */}
+            <div style={{ flex: 1, minHeight: 0, overflowY: "auto", overflowX: "hidden" }}>
+            {visibleSamples.length === 0 ? (
+              <div style={{ padding: emptyPad, textAlign: "center", color: "#94a3b8", fontSize: emptySz, letterSpacing: "0.15em", fontWeight: 600 }}>
+                — SIN MUESTRAS ACTIVAS —
+              </div>
+            ) : (
+              visibleSamples.map((s, idx) => {
+                const meta = STATUS_META[s.status] || STATUS_META.pendiente;
                 const isNew = animIds.has(s.id);
                 const hasMsg = (Number(s.unread_chat) || 0) > 0 || alarmMsgIds.has(Number(s.id));
-                const msgSize = tvMode ? 20 : 16;
-                const monoNum = {
-                  fontFamily: "'Red Hat Mono',monospace",
-                  fontWeight: 900,
-                  color: "#1e2840",
-                  whiteSpace: "nowrap",
-                  letterSpacing: "0.02em",
-                };
+                const msgSize = tvMode ? 18 : 15;
+                const codeVal = s.material_code || s.batch;
+                const numFont = "'Red Hat Mono','ui-monospace',monospace";
+                const barColor = hasMsg ? "#ea580c" : meta.border;
+                const rowBg = hasMsg
+                  ? "#fff7ed"
+                  : (s.status === "completada"
+                    ? (idx % 2 === 0 ? "#f3fbf7" : "#eef8f3")
+                    : (idx % 2 === 0 ? "#ffffff" : "#f7f8fc"));
+                const accentSoft = hasMsg ? "rgba(234,88,12,0.35)" : `${meta.border}55`;
 
                 return (
-                  <tr
-                    key={`${s.id}-${s.status}-${s.current_step}-${s.unread_chat}`}
+                  <div
+                    key={`${s.id}-${s.status}-${s.current_step}-${s.fase}-${s.reactor}-${s.unread_chat}`}
                     className={isNew ? "row-flip" : ""}
                     style={{
-                      borderLeft: `${borderL} solid ${hasMsg ? "#ea580c" : meta.border}`,
-                      background: hasMsg
-                        ? (idx % 2 === 0 ? "#fff7ed" : "#ffedd5")
-                        : (idx % 2 === 0 ? "#ffffff" : "#f6f7fc"),
-                      borderBottom: hasMsg ? "1px solid #fdba74" : "1px solid #e4e7f2",
-                      boxShadow: hasMsg ? "inset 0 0 0 1px rgba(234,88,12,0.18)" : "none",
+                      display: "grid",
+                      gridTemplateColumns: gridCols,
+                      alignItems: "center",
+                      background: rowBg,
+                      padding: rowPad,
+                      borderBottom: idx < visibleSamples.length - 1 ? "1px solid #e8ecf4" : "none",
+                      boxShadow: `inset 4px 0 0 ${barColor}`,
+                      outline: hasMsg ? "1px solid rgba(234,88,12,0.15)" : "none",
                       animationDelay: isNew ? `${idx * 35}ms` : "0ms",
                     }}
                   >
                     {/* TICKET */}
-                    <td style={{ padding: rowPad }}>
-                      <span style={{ fontFamily: "'Red Hat Mono',monospace", fontWeight: 900, fontSize: ticketSz, color: hasMsg ? "#c2410c" : "#4338ca", letterSpacing: "-0.02em" }}>
+                    <div style={{ padding: "0 6px", minWidth: 0 }}>
+                      <span style={{
+                        fontFamily: numFont,
+                        fontWeight: 800,
+                        fontSize: ticketSz,
+                        color: hasMsg ? "#c2410c" : meta.solid,
+                        letterSpacing: "-0.03em",
+                        fontVariantNumeric: "tabular-nums",
+                      }}>
                         #{s.ticket || s.id}
                       </span>
-                    </td>
+                    </div>
 
                     {/* MATERIAL */}
-                    <td style={{ padding: rowPad }}>
-                      <p style={{ fontWeight: 800, fontSize: productSz, color: "#1e2840", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", letterSpacing: "0.01em" }}>
+                    <div style={{ padding: "0 6px", minWidth: 0 }}>
+                      <p style={{
+                        margin: 0,
+                        fontFamily: "'Red Hat Display',sans-serif",
+                        fontWeight: 800,
+                        fontSize: productSz,
+                        color: "#0f172a",
+                        whiteSpace: "nowrap",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        letterSpacing: "-0.02em",
+                        lineHeight: 1.15,
+                        textTransform: "uppercase",
+                      }} title={s.product}>
                         {s.product}
                       </p>
-                    </td>
+                    </div>
 
-                    {/* CÓDIGO */}
-                    <td style={{ padding: rowPad }}>
-                      {(s.material_code || s.batch) ? (
-                        <span style={{ ...monoNum, fontSize: codeSz }}>{s.material_code || s.batch}</span>
-                      ) : (
-                        <span style={{ color: "#cbd5e1", fontSize: codeSz, fontWeight: 700 }}>—</span>
-                      )}
-                    </td>
+                    {/* CÓDIGO — sin icono */}
+                    <div style={{ padding: "0 6px", minWidth: 0 }}>
+                      {codeVal ? (
+                        <span style={{
+                          fontFamily: numFont,
+                          fontWeight: 650,
+                          fontSize: codeSz,
+                          color: "#64748b",
+                          letterSpacing: "0.06em",
+                          whiteSpace: "nowrap",
+                          fontVariantNumeric: "tabular-nums",
+                        }}>
+                          {formatCode(codeVal)}
+                        </span>
+                      ) : <span style={{ color: "#cbd5e1", fontWeight: 700 }}>—</span>}
+                    </div>
 
-                    {/* ORDEN — siempre visible */}
-                    <td style={{ padding: rowPad }}>
+                    {/* ORDEN — chip sin icono */}
+                    <div style={{ padding: "0 6px", minWidth: 0 }}>
                       {s.order_code ? (
-                        <span style={{ ...monoNum, fontSize: orderSz }}>{s.order_code}</span>
-                      ) : (
-                        <span style={{ color: "#cbd5e1", fontSize: orderSz, fontWeight: 700 }}>—</span>
-                      )}
-                    </td>
+                        <Chip
+                          text="#5b21b6"
+                          bg="rgba(124,58,237,0.10)"
+                          border="rgba(124,58,237,0.28)"
+                          pad={chipPad}
+                          fontSize={stepSz}
+                        >
+                          <span style={{ fontFamily: numFont }}>{formatCode(s.order_code)}</span>
+                        </Chip>
+                      ) : <span style={{ color: "#cbd5e1", fontWeight: 700 }}>—</span>}
+                    </div>
 
-                    {/* PASO */}
-                    <td style={{ padding: rowPad }}>
+                    {/* REACTOR — código corto centrado */}
+                    <div style={{ padding: "0 6px", minWidth: 0, display: "flex", justifyContent: "center" }}>
+                      {s.reactor ? (
+                        <span
+                          title={s.reactor}
+                          style={{
+                            fontFamily: numFont,
+                            fontWeight: 800,
+                            fontSize: productSz,
+                            color: "#1a237e",
+                            letterSpacing: "0.04em",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            maxWidth: "100%",
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
+                          {s.reactor}
+                        </span>
+                      ) : <span style={{ color: "#cbd5e1", fontWeight: 700 }}>—</span>}
+                    </div>
+
+                    {/* FASE — chip sin icono */}
+                    <div style={{ padding: "0 6px", minWidth: 0, display: "flex", justifyContent: "center" }}>
+                      <Chip
+                        text={meta.text}
+                        bg={meta.bg}
+                        border={accentSoft}
+                        pad={chipPad}
+                        fontSize={stepSz}
+                      >
+                        Etapa {s.fase || 1}
+                      </Chip>
+                    </div>
+
+                    {/* PASO — chip sin icono */}
+                    <div style={{ padding: "0 6px", minWidth: 0 }}>
                       {s.current_step ? (
-                        <div style={{ display: "flex", alignItems: "center", gap: tvMode ? 12 : 10 }}>
-                          <span style={{
-                            width: dotSz, height: dotSz, borderRadius: "50%", flexShrink: 0,
-                            background: s.step_color || meta.border,
-                            boxShadow: s.status === "en_proceso" ? `0 0 ${tvMode ? 10 : 6}px ${s.step_color || meta.border}` : "none",
-                          }} />
-                          <span style={{ fontSize: stepSz, fontWeight: 800, color: "#1e2840" }}>
-                            {s.current_step}
-                          </span>
-                        </div>
-                      ) : (
-                        <span style={{ color: "#cbd5e1", fontSize: stepSz, fontWeight: 700 }}>—</span>
-                      )}
-                    </td>
+                        <Chip
+                          text={meta.text}
+                          bg={meta.bg}
+                          border={accentSoft}
+                          pad={chipPad}
+                          fontSize={stepSz}
+                        >
+                          {s.current_step}
+                        </Chip>
+                      ) : <span style={{ color: "#cbd5e1", fontWeight: 700 }}>—</span>}
+                    </div>
 
                     {/* ESTADO */}
-                    <td style={{ padding: rowPad }}>
-                      <div style={{ display: "inline-flex", alignItems: "center", gap: tvMode ? 10 : 7, padding: badgePad, borderRadius: tvMode ? 10 : 8, border: `2px solid ${meta.border}`, background: meta.bg }}>
-                        {s.status === "en_proceso" && (
-                          <span className="live-dot" style={{ width: badgeDot, height: badgeDot, borderRadius: "50%", background: meta.border, flexShrink: 0 }} />
-                        )}
-                        <span style={{ fontWeight: 800, fontSize: badgeSz, letterSpacing: "0.08em", color: meta.text }}>
-                          {meta.label}
-                        </span>
-                      </div>
-                    </td>
+                    <div style={{ padding: "0 6px", minWidth: 0 }}>
+                      <Chip
+                        icon={s.status === "completada" ? IconCheckCircle : (s.status === "en_proceso" ? IconRefresh : null)}
+                        text="#ffffff"
+                        bg={meta.solid}
+                        border={meta.solid}
+                        pad={badgePad}
+                        fontSize={badgeSz}
+                      >
+                        {meta.label}
+                      </Chip>
+                    </div>
 
                     {/* MSG */}
-                    <td style={{ padding: rowPad, textAlign: "center" }}>
+                    <div style={{ padding: "0 6px", display: "flex", justifyContent: "center" }}>
                       <div
                         className={hasMsg ? "msg-alert" : ""}
                         title={hasMsg ? `${s.unread_chat} mensaje(s) pendiente(s)` : "Sin mensajes pendientes"}
@@ -836,62 +1139,72 @@ export default function DisplayBoard() {
                           display: "inline-flex",
                           alignItems: "center",
                           justifyContent: "center",
-                          width: tvMode ? 34 : 28,
-                          height: tvMode ? 34 : 28,
-                          borderRadius: "50%",
-                          background: hasMsg ? "#ea580c" : "#e2e8f0",
-                          color: hasMsg ? "#fff" : "#94a3b8",
+                          color: hasMsg ? "#ea580c" : "#94a3b8",
+                          filter: hasMsg ? "drop-shadow(0 0 4px rgba(234,88,12,0.45))" : "none",
                         }}
                       >
                         <IconMsg size={msgSize} />
                       </div>
-                    </td>
+                    </div>
 
-                    {/* PLANTA / TURNO — una sola línea para compactar filas */}
+                    {/* PLANTA — sin icono ni punto */}
                     {!tvMode && (
-                      <td style={{ padding: rowPad }}>
+                      <div style={{ padding: "0 6px", minWidth: 0 }}>
                         {(s.plant || s.shift) ? (
-                          <p style={{ fontSize: plantSz, color: "#1e2840", fontWeight: 800, letterSpacing: "0.03em", lineHeight: 1.2, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          <p style={{
+                            margin: 0, fontSize: plantSz, color: "#1e2840", fontWeight: 800,
+                            letterSpacing: "0.02em", lineHeight: 1.2, whiteSpace: "nowrap",
+                            overflow: "hidden", textOverflow: "ellipsis",
+                          }} title={s.plant}>
                             {s.plant || "—"}
-                            {s.shift ? (
-                              <span style={{ fontSize: shiftSz, color: "#475569", fontWeight: 700 }}> · T:{s.shift}</span>
-                            ) : null}
+                            {s.shift ? <span style={{ fontSize: shiftSz, color: "#64748b", fontWeight: 700 }}> · T:{s.shift}</span> : null}
                           </p>
                         ) : <span style={{ color: "#cbd5e1", fontWeight: 700 }}>—</span>}
-                      </td>
+                      </div>
                     )}
 
-                    {/* TIEMPO — siempre visible */}
-                    <td style={{ padding: rowPad, textAlign: "right" }}>
-                      <span style={{ ...monoNum, fontSize: timeSz }}>
+                    {/* TIEMPO — alineado a la derecha, ancho fijo */}
+                    <div style={{ padding: "0 6px", display: "flex", justifyContent: "flex-end", minWidth: 0 }}>
+                      <span style={{
+                        display: "inline-block",
+                        minWidth: tvMode ? "7.5ch" : "6.5ch",
+                        textAlign: "right",
+                        fontFamily: numFont,
+                        fontWeight: 700,
+                        fontSize: timeSz,
+                        color: "#475569",
+                        letterSpacing: "0.02em",
+                        fontVariantNumeric: "tabular-nums",
+                        whiteSpace: "nowrap",
+                      }}>
                         {elapsed(s.updated_at)}
                       </span>
-                    </td>
-                  </tr>
+                    </div>
+                  </div>
                 );
-              })}
-            </tbody>
-          </table>
+              })
+            )}
+            </div>
+          </div>
         </div>
 
-        {/* ── CONTROL ZOOM (flotante) ── */}
-        <div style={{ position: "fixed", bottom: 76, right: 20, zIndex: 100, display: "flex", alignItems: "center", gap: 6, background: "rgba(255,255,255,0.92)", backdropFilter: "blur(8px)", border: "1px solid #e0e4f0", borderRadius: 999, padding: "6px 10px", boxShadow: "0 2px 12px rgba(99,102,241,0.12)" }}>
-          <button className="ctrl-btn" onClick={() => changeScale(-0.05)}>−</button>
-          <span style={{ fontFamily: "'Red Hat Mono',monospace", fontSize: "0.72rem", fontWeight: 700, color: "#6b7aaa", minWidth: 36, textAlign: "center" }}>{Math.round(scale * 100)}%</span>
-          <button className="ctrl-btn" onClick={() => changeScale(+0.05)}>+</button>
-        </div>
-
-        {/* ── FOOTER ── */}
-        <footer style={{ background: "#fff", borderTop: "2px solid #e4e8f4", padding: tvMode ? "12px 2rem" : "10px 2rem", display: "flex", alignItems: "center", justifyContent: "space-between", flexShrink: 0, boxShadow: "0 -1px 8px rgba(99,102,241,0.05)" }}>
-
-          {/* Izquierda: EN VIVO + dots presencia */}
-          <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <span className="live-dot" style={{ width: 8, height: 8, borderRadius: "50%", background: "#6366f1" }} />
-              <span style={{ fontSize: tvMode ? "0.8rem" : "0.65rem", fontWeight: 700, letterSpacing: "0.18em", color: "#6366f1", textTransform: "uppercase" }}>En vivo</span>
+        {/* ── FOOTER compacto ── */}
+        <footer style={{
+          background: "#fff",
+          borderTop: "1px solid #e4e8f4",
+          padding: tvMode ? "4px 0.85rem" : "3px 0.75rem",
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          minWidth: 0,
+          flexShrink: 0,
+        }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+              <span className="live-dot" style={{ width: 6, height: 6, borderRadius: "50%", background: "#6366f1" }} />
+              <span style={{ fontSize: tvMode ? "0.58rem" : "0.52rem", fontWeight: 700, letterSpacing: "0.12em", color: "#6366f1", textTransform: "uppercase" }}>En vivo</span>
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", gap: tvMode ? 16 : 10, borderLeft: "1.5px solid #e0e4f0", paddingLeft: tvMode ? 16 : 10 }}>
+            <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: tvMode ? 4 : 3, flex: 1, minWidth: 0 }}>
               {[...(() => {
                 const known = new Map(PLANTAS.map(p => [p.key, p]));
                 for (const row of presence) {
@@ -902,48 +1215,62 @@ export default function DisplayBoard() {
               })()].map(planta => {
                 const p = presence.find(x => normalizePlant(x.plant) === planta.key);
                 const online = p?.online ?? false;
-                const never  = !p; // nunca ha hecho ping
+                const never  = !p;
                 const dotColor = online ? "#22c55e" : never ? "#94a3b8" : "#ef4444";
-                const textColor = online ? "#15803d" : never ? "#94a3b8" : "#b91c1c";
+                const textColor = online ? "#15803d" : never ? "#64748b" : "#b91c1c";
+                const chipBg = online ? "rgba(34,197,94,0.10)" : never ? "#f1f5f9" : "rgba(239,68,68,0.08)";
                 return (
-                  <div key={planta.key} style={{ display: "flex", alignItems: "center", gap: 5 }}
-                    title={`${planta.label} — ${online ? "En línea" : never ? "Sin actividad" : "Desconectado"}`}>
+                  <div
+                    key={planta.key}
+                    title={`${planta.label} — ${online ? "En línea" : never ? "Sin actividad" : "Desconectado"}`}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 4,
+                      padding: tvMode ? "1px 6px" : "1px 5px",
+                      borderRadius: 999,
+                      background: chipBg,
+                    }}
+                  >
                     <span style={{
-                      width: tvMode ? 12 : 9,
-                      height: tvMode ? 12 : 9,
+                      width: 6,
+                      height: 6,
                       borderRadius: "50%",
                       background: dotColor,
-                      boxShadow: online ? "0 0 7px rgba(34,197,94,0.8)" : "none",
+                      boxShadow: online ? "0 0 4px rgba(34,197,94,0.7)" : "none",
                       flexShrink: 0,
                       animation: online ? "blink-dot 2s ease-in-out infinite" : "none",
                     }} />
-                    <span style={{ fontSize: tvMode ? "0.72rem" : "0.58rem", fontWeight: 800, letterSpacing: "0.07em", color: textColor, textTransform: "uppercase" }}>
+                    <span style={{ fontSize: tvMode ? "0.52rem" : "0.48rem", fontWeight: 800, letterSpacing: "0.04em", color: textColor, textTransform: "uppercase", whiteSpace: "nowrap" }}>
                       {planta.label}
                     </span>
                   </div>
                 );
               })}
             </div>
-          </div>
-
-          {/* Centro: leyenda de estados */}
-          <div style={{ display: "flex", alignItems: "center", gap: 20 }}>
-            {Object.entries(STATUS_META).map(([k, m]) => (
-              <div key={k} style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                <span style={{ width: tvMode ? 9 : 6, height: tvMode ? 9 : 6, borderRadius: "50%", background: m.border }} />
-                <span style={{ fontSize: tvMode ? "0.75rem" : "0.6rem", color: m.text, letterSpacing: "0.1em", fontWeight: 600 }}>{m.label}</span>
-              </div>
-            ))}
-          </div>
-
-          {/* Derecha: última actualización */}
-          <p style={{ fontSize: tvMode ? "0.75rem" : "0.62rem", color: "#94a3b8", fontFamily: "'Red Hat Mono',monospace" }}>
-            {lastUpdate
-              ? `Actualizado ${String(lastUpdate.getHours()).padStart(2,"0")}:${String(lastUpdate.getMinutes()).padStart(2,"0")}:${String(lastUpdate.getSeconds()).padStart(2,"0")}`
-              : "Cargando..."}
-          </p>
+            <p style={{ fontSize: tvMode ? "0.52rem" : "0.48rem", color: "#94a3b8", fontFamily: "'Red Hat Mono',monospace", flexShrink: 0, margin: 0 }}>
+              {lastUpdate
+                ? `Act. ${String(lastUpdate.getHours()).padStart(2,"0")}:${String(lastUpdate.getMinutes()).padStart(2,"0")}`
+                : "Cargando..."}
+            </p>
         </footer>
       </div>
+
+      {restoreFs && !isFs && (
+        <div
+          role="status"
+          style={{
+            position: "fixed", left: "50%", bottom: 40, transform: "translateX(-50%)", zIndex: 100,
+            display: "flex", alignItems: "center", gap: 10, padding: "10px 18px", borderRadius: 999,
+            background: "rgba(30, 27, 75, 0.88)", color: "#fff", boxShadow: "0 10px 30px rgba(30, 27, 75, 0.3)",
+            fontFamily: "'Red Hat Display','Poppins',sans-serif", fontSize: "0.9rem", fontWeight: 700,
+            pointerEvents: "none", whiteSpace: "nowrap",
+          }}
+        >
+          <span aria-hidden="true" style={{ fontSize: "1.1rem" }}>⛶</span>
+          Sistema actualizado · toca la pantalla para volver a pantalla completa
+        </div>
+      )}
     </>
   );
 }

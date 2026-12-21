@@ -4,3 +4,8 @@ backend/qc.db-shm
 backend/qc.db-wal
 dist/
 .env
+
+# Contrasena del deploy (solo local)
+deploy.local.bat
+# Logs de herramientas locales
+.playwright-cli/

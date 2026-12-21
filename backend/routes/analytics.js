@@ -73,26 +73,36 @@ router.get("/top-materials", async (req, res) => {
   }
 });
 
+// Fallos desde el historial: el reintento regresa los pasos a pendiente, así que el estado actual
+// no los conserva. +1 por paso marcado fallido; −1 si después se anuló (corrección o restablecer).
+const FAILURE_WEIGHT = `
+  CASE
+    WHEN h.accion = 'paso_actualizado'    AND h.estado_nuevo = 'fallido' AND NOT (h.estado_anterior <=> 'fallido') THEN 1
+    WHEN h.accion = 'paso_actualizado'    AND h.estado_anterior = 'fallido' AND h.estado_nuevo <> 'fallido' THEN -1
+    WHEN h.accion = 'resultado_corregido' AND h.estado_anterior = 'aprobado' AND h.estado_nuevo = 'fallido' THEN 1
+    WHEN h.accion = 'resultado_corregido' AND h.estado_anterior = 'fallido' AND h.estado_nuevo = 'aprobado' THEN -1
+    ELSE 0
+  END`;
+
 // ── Top materiales con más fallos ─────────────────────────────────────────
 router.get("/material-failures", async (req, res) => {
   try {
     const limit = parseInt(req.query.limit) || 10;
     const [rows] = await db.execute(`
       SELECT rc.nombre_material AS material,
-             COUNT(*)           AS rechazadas,
-             SUM(m.estado = 'completada') AS completadas
-      FROM muestras m
-      JOIN Registo_ccr rc ON rc.muestra_id = m.id
-      WHERE m.estado = 'rechazada'
+             SUM(${FAILURE_WEIGHT}) AS rechazadas
+      FROM historial_muestras h
+      JOIN Registo_ccr rc ON rc.muestra_id = h.muestra_id
+      WHERE h.accion IN ('paso_actualizado', 'resultado_corregido')
         AND rc.nombre_material IS NOT NULL AND rc.nombre_material != ''
       GROUP BY rc.nombre_material
-      ORDER BY rechazadas DESC
+      HAVING rechazadas > 0
+      ORDER BY rechazadas DESC, material
       LIMIT ?
     `, [limit]);
     res.json(rows.map(r => ({
       material:    r.material,
       rechazadas:  Number(r.rechazadas),
-      completadas: Number(r.completadas),
     })));
   } catch (e) {
     console.error(e);
@@ -104,12 +114,13 @@ router.get("/material-failures", async (req, res) => {
 router.get("/step-failures", async (req, res) => {
   try {
     const [rows] = await db.execute(`
-      SELECT tp.nombre AS step, COUNT(*) AS fallos
-      FROM pasos_muestra pm
-      JOIN tipos_paso tp ON pm.tipo_paso_id = tp.id
-      WHERE pm.estado = 'fallido'
-      GROUP BY tp.nombre
-      ORDER BY fallos DESC
+      SELECT h.nombre_paso AS step, SUM(${FAILURE_WEIGHT}) AS fallos
+      FROM historial_muestras h
+      WHERE h.accion IN ('paso_actualizado', 'resultado_corregido')
+        AND h.nombre_paso IS NOT NULL AND h.nombre_paso != ''
+      GROUP BY h.nombre_paso
+      HAVING fallos > 0
+      ORDER BY fallos DESC, step
     `);
     res.json(rows.map(r => ({ step: r.step, fallos: Number(r.fallos) })));
   } catch (e) {
@@ -158,6 +169,45 @@ router.get("/turno-distribution", async (req, res) => {
       ORDER BY count DESC
     `);
     res.json(rows.map(r => ({ turno: r.turno, count: Number(r.count) })));
+  } catch (e) {
+    console.error(e);
+    res.status(500).json({ error: "Error del servidor" });
+  }
+});
+
+// ── Rendimiento por analista × grupo × turno de laboratorio ───────────────
+// Preferimos lo sellado en la muestra; si falta, el de la sesión del usuario.
+// NO usa el grupo_turno T1/T2/T3/Mixto de planta.
+router.get("/analyst-shift-performance", async (req, res) => {
+  try {
+    const [rows] = await db.execute(`
+      SELECT COALESCE(NULLIF(m.turno_analista, ''), u.turno_analista, 'Sin turno') AS turno,
+             COALESCE(NULLIF(m.grupo_analista, ''), u.grupo_analista, 'Sin grupo') AS grupo,
+             u.nombre AS analista,
+             COUNT(*)                          AS total,
+             SUM(m.estado = 'completada')      AS completadas,
+             SUM(m.estado = 'rechazada')       AS rechazadas,
+             SUM(m.estado = 'en_proceso')      AS en_proceso
+      FROM muestras m
+      JOIN usuarios u ON m.asignado_a = u.id
+      WHERE u.rol = 'analista'
+      GROUP BY u.id, u.nombre,
+               COALESCE(NULLIF(m.turno_analista, ''), u.turno_analista, 'Sin turno'),
+               COALESCE(NULLIF(m.grupo_analista, ''), u.grupo_analista, 'Sin grupo')
+      ORDER BY FIELD(COALESCE(NULLIF(m.grupo_analista, ''), u.grupo_analista, 'Sin grupo'),
+        'A', 'B', 'C', 'D', 'Mixto', 'Sin grupo'),
+        FIELD(COALESCE(NULLIF(m.turno_analista, ''), u.turno_analista, 'Sin turno'),
+        'Matutino', 'Vespertino', 'Nocturno', 'Sin turno'), total DESC
+    `);
+    res.json(rows.map(r => ({
+      turno:       r.turno,
+      grupo:       r.grupo,
+      analista:    r.analista,
+      total:       Number(r.total),
+      completadas: Number(r.completadas),
+      rechazadas:  Number(r.rechazadas),
+      en_proceso:  Number(r.en_proceso),
+    })));
   } catch (e) {
     console.error(e);
     res.status(500).json({ error: "Error del servidor" });

@@ -2,12 +2,50 @@
 @tailwind components;
 @tailwind utilities;
 
-@keyframes confirm-pulse {
-  0%, 100% { background-color: #22c55e; box-shadow: 0 4px 14px rgba(34,197,94,0.5); }
-  50%       { background-color: #15803d; box-shadow: 0 4px 6px rgba(21,128,61,0.3); }
+@keyframes confirm-ring {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(0, 174, 142, 0.48); }
+  70%      { box-shadow: 0 0 0 8px rgba(0, 174, 142, 0); }
 }
-.animate-confirm-pulse {
-  animation: confirm-pulse 1.4s ease-in-out infinite;
+.animate-confirm-ring {
+  animation: confirm-ring 1.8s ease-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-confirm-ring { animation: none; }
+}
+
+@keyframes focus-pulse {
+  0%   { background-color: rgb(238 242 255); }
+  10%  { background-color: rgb(199 210 254); }
+  18%  { background-color: rgb(238 242 255); }
+  28%  { background-color: rgb(199 210 254); }
+  36%  { background-color: rgb(238 242 255); }
+  46%  { background-color: rgb(199 210 254); }
+  100% { background-color: transparent; }
+}
+.animate-focus-pulse {
+  animation: focus-pulse 3s ease-in-out forwards;
+}
+.animate-focus-pulse > td:not(:first-child) {
+  animation: focus-pulse 3s ease-in-out forwards;
+}
+@keyframes focus-pulse-dark {
+  0%   { background-color: rgb(30 27 75 / 0.4); }
+  10%  { background-color: rgb(49 46 129 / 0.6); }
+  18%  { background-color: rgb(30 27 75 / 0.4); }
+  28%  { background-color: rgb(49 46 129 / 0.6); }
+  36%  { background-color: rgb(30 27 75 / 0.4); }
+  46%  { background-color: rgb(49 46 129 / 0.6); }
+  100% { background-color: transparent; }
+}
+.dark .animate-focus-pulse,
+.dark .animate-focus-pulse > td:not(:first-child) {
+  animation: focus-pulse-dark 3s ease-in-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .animate-focus-pulse,
+  .animate-focus-pulse > td:not(:first-child),
+  .dark .animate-focus-pulse,
+  .dark .animate-focus-pulse > td:not(:first-child) { animation: none; }
 }
 
 /*
@@ -108,6 +146,44 @@
   .animate-slide-up  { animation: slideUp  0.3s ease-out forwards; }
   .animate-fade-in   { animation: fadeIn   0.4s ease-out forwards; }
 
+  /* Microinteracciones UI — rápidas y limpias */
+  .animate-backdrop-in {
+    animation: backdropIn 0.18s ease-out forwards;
+  }
+  .animate-modal-in {
+    animation: modalIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .animate-pop {
+    animation: popIn 0.28s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .animate-soft-in {
+    animation: softIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .animate-chip-in {
+    animation: chipIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+  .ui-transition {
+    transition:
+      background-color 0.18s ease,
+      border-color 0.18s ease,
+      color 0.18s ease,
+      box-shadow 0.18s ease,
+      opacity 0.18s ease,
+      transform 0.15s ease;
+  }
+  .btn-tap {
+    transition:
+      background-color 0.15s ease,
+      border-color 0.15s ease,
+      color 0.15s ease,
+      box-shadow 0.15s ease,
+      transform 0.12s ease,
+      opacity 0.15s ease;
+  }
+  .btn-tap:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+
   /* Login entrance */
   .login-enter {
     opacity: 0;
@@ -124,12 +200,84 @@
     animation: loginEnterFade 0.5s cubic-bezier(0.22, 1, 0.36, 1) forwards;
     animation-delay: var(--login-delay, 0ms);
   }
+
+  /* Entrada de páginas públicas; "backwards" para no pisar el hover al terminar */
+  .enter-up {
+    animation: pageEnterUp 0.55s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation-delay: var(--enter-delay, 0ms);
+  }
+  .enter-fade {
+    animation: loginEnterFade 0.6s ease-out backwards;
+    animation-delay: var(--enter-delay, 0ms);
+  }
+
+  /* Filas de la vista de planta al aparecer (escalonadas con --enter-delay) */
+  .row-enter {
+    animation: rowEnter 0.42s cubic-bezier(0.22, 1, 0.36, 1) backwards;
+    animation-delay: var(--enter-delay, 0ms);
+  }
+
+  /* Esqueleto de carga: brillo que se desliza en lugar de parpadear */
+  .skeleton-shimmer {
+    position: relative;
+    overflow: hidden;
+    background-color: rgb(241 245 249);
+  }
+  .dark .skeleton-shimmer {
+    background-color: rgb(31 41 55);
+  }
+  .skeleton-shimmer::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.7), transparent);
+    animation: shimmer 1.4s ease-in-out infinite;
+  }
+  .dark .skeleton-shimmer::after {
+    background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.06), transparent);
+  }
+}
+
+@keyframes rowEnter {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes shimmer {
+  to { transform: translateX(100%); }
+}
+
+@keyframes pageEnterUp {
+  from { opacity: 0; transform: translateY(16px); }
+  to   { opacity: 1; transform: translateY(0); }
 }
 
 @keyframes slideIn  { from { transform: translateX(100%); opacity: 0; } to { transform: translateX(0);    opacity: 1; } }
 @keyframes fadeOut  { from { opacity: 1; }  to { opacity: 0; } }
 @keyframes slideUp  { from { transform: translateY(20px); opacity: 0; } to { transform: translateY(0);    opacity: 1; } }
 @keyframes fadeIn   { from { opacity: 0; }  to { opacity: 1; } }
+
+@keyframes backdropIn {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+@keyframes modalIn {
+  from { opacity: 0; transform: translateY(10px) scale(0.97); }
+  to   { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes popIn {
+  0%   { opacity: 0.55; transform: scale(0.82); }
+  70%  { opacity: 1; transform: scale(1.06); }
+  100% { opacity: 1; transform: scale(1); }
+}
+@keyframes softIn {
+  from { opacity: 0; transform: translateY(6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+@keyframes chipIn {
+  from { opacity: 0; transform: scale(0.92); }
+  to   { opacity: 1; transform: scale(1); }
+}
 
 @keyframes loginEnterUp {
   from { opacity: 0; transform: translateY(14px); }
@@ -144,12 +292,78 @@
   to   { opacity: 1; }
 }
 
+/* Teclado en pantalla: reserva espacio y sube modales centrados */
+html {
+  --osk-height: 0px;
+}
+html.osk-open .fixed.inset-0.flex.items-center.justify-center {
+  align-items: flex-end !important;
+  padding-bottom: calc(var(--osk-height, 0px) + 0.75rem) !important;
+  padding-top: 0.75rem !important;
+  overflow-y: auto;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .login-enter,
   .login-enter-right,
-  .login-enter-fade {
+  .login-enter-fade,
+  .enter-up,
+  .enter-fade,
+  .row-enter,
+  .animate-backdrop-in,
+  .animate-modal-in,
+  .animate-pop,
+  .animate-soft-in,
+  .animate-chip-in {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;
   }
+  .btn-tap:active:not(:disabled) {
+    transform: none !important;
+  }
+  .skeleton-shimmer::after {
+    animation: none !important;
+  }
+}
+
+/* ── Paso que cambió (vista de planta): llama la atención hasta que el operador lo toca ── */
+.step-alert {
+  --step-alert: rgba(16, 185, 129, 0.55);
+  --step-alert-bg: rgba(16, 185, 129, 0.12);
+}
+.step-alert[data-status="failed"] {
+  --step-alert: rgba(239, 68, 68, 0.6);
+  --step-alert-bg: rgba(239, 68, 68, 0.12);
+}
+.step-alert[data-status="in_progress"] {
+  --step-alert: rgba(59, 130, 246, 0.55);
+  --step-alert-bg: rgba(59, 130, 246, 0.12);
+}
+.step-alert[data-status="skipped"] {
+  --step-alert: rgba(100, 116, 139, 0.5);
+  --step-alert-bg: rgba(100, 116, 139, 0.12);
+}
+.step-alert .step-alert-node {
+  animation: step-alert-halo 1.6s ease-out infinite;
+}
+.step-alert .step-alert-badge {
+  animation: step-alert-bounce 1s ease-in-out infinite;
+}
+@keyframes step-alert-halo {
+  0%   { box-shadow: 0 0 0 0 var(--step-alert); transform: scale(1); }
+  35%  { transform: scale(1.18); }
+  70%  { box-shadow: 0 0 0 14px rgba(0, 0, 0, 0); transform: scale(1); }
+  100% { box-shadow: 0 0 0 0 rgba(0, 0, 0, 0); transform: scale(1); }
+}
+@keyframes step-alert-bounce {
+  0%, 100% { transform: translateY(0); }
+  50%      { transform: translateY(-3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .step-alert .step-alert-node,
+  .step-alert .step-alert-badge {
+    animation: none !important;
+  }
+  .step-alert .step-alert-node { box-shadow: 0 0 0 4px var(--step-alert); }
 }

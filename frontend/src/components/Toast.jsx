@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { createPortal } from "react-dom";
 import { CheckCircle, XCircle, AlertCircle, X, Info } from "lucide-react";
 
 const TOAST_TYPES = {
@@ -8,13 +9,18 @@ const TOAST_TYPES = {
   info:    { icon: Info,      bg: "bg-blue-50 dark:bg-blue-950/30 border-blue-400 dark:border-blue-800", text: "text-blue-700 dark:text-blue-400", iconColor: "text-blue-500" },
 };
 
+// Portal a <body>: dentro de la página quedaría atrapado bajo el header, modales y teclado en pantalla
 export function ToastContainer({ toasts, onRemove }) {
-  return (
-    <div className="fixed top-4 right-4 z-50 flex flex-col gap-2 max-w-sm">
+  return createPortal(
+    <div
+      aria-live="polite"
+      className="fixed top-4 right-4 left-4 sm:left-auto z-[1000] flex flex-col gap-2 sm:max-w-sm pointer-events-none"
+    >
       {toasts.map(toast => (
         <Toast key={toast.id} toast={toast} onRemove={onRemove} />
       ))}
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -32,7 +38,7 @@ function Toast({ toast, onRemove }) {
   }, [toast.id, toast.duration, onRemove]);
 
   return (
-    <div className={`flex items-start gap-3 p-4 rounded-xl border shadow-lg animate-slide-in ${cfg.bg} ${isExiting ? "animate-fade-out" : ""}`}>
+    <div role="status" className={`pointer-events-auto flex items-start gap-3 p-4 rounded-xl border shadow-lg animate-slide-in ${cfg.bg} ${isExiting ? "animate-fade-out" : ""}`}>
       <Icon size={18} className={`flex-shrink-0 mt-0.5 ${cfg.iconColor}`} />
       <div className="flex-1 min-w-0">
         {toast.title && (
@@ -43,6 +49,7 @@ function Toast({ toast, onRemove }) {
         </p>
       </div>
       <button onClick={() => { setIsExiting(true); setTimeout(() => onRemove(toast.id), 300); }}
+        aria-label="Cerrar aviso"
         className="flex-shrink-0 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors">
         <X size={16} />
       </button>

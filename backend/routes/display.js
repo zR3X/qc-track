@@ -13,6 +13,7 @@ router.get("/samples", async (req, res) => {
         m.nombre_producto,
         m.lote,
         m.estado,
+        m.fase,
         m.actualizado_en,
         m.creado_en,
         r.codigo_orden,
@@ -20,6 +21,8 @@ router.get("/samples", async (req, res) => {
         r.codigo_material,
         r.planta,
         r.grupo_turno,
+        r.codigo_reactor,
+        r.nombre_reactor,
         u.nombre AS analista_nombre,
         (
           SELECT COUNT(*)
@@ -52,22 +55,33 @@ router.get("/samples", async (req, res) => {
       FROM muestras m
       LEFT JOIN usuarios u ON m.asignado_a = u.id
       LEFT JOIN Registo_ccr r ON r.muestra_id = m.id
-      WHERE
-        m.estado IN ('pendiente','en_proceso','completada','rechazada')
-        AND (
+      WHERE (
           m.estado IN ('pendiente','en_proceso')
-          OR m.actualizado_en >= DATE_SUB(NOW(), INTERVAL 3 HOUR)
+          OR (m.estado = 'completada' AND m.actualizado_en >= DATE_SUB(NOW(), INTERVAL 1 MINUTE))
+          OR (
+            m.estado IN ('completada','rechazada')
+            AND EXISTS (
+              SELECT 1 FROM chat_messages cm2
+              WHERE cm2.muestra_id = m.id AND cm2.sender_role = 'operator' AND cm2.leido = 0
+            )
+          )
+        )
+        -- Cancelados fuera del tablero aunque tengan mensajes sin leer:
+        -- ni el ticket cancelado ni las etapas anteriores de una orden cuya etapa posterior se canceló
+        AND m.estado <> 'cancelada'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM Registo_ccr r3
+          JOIN muestras m3 ON m3.id = r3.muestra_id
+          WHERE r.codigo_orden IS NOT NULL
+            AND r3.codigo_orden = r.codigo_orden
+            AND m3.fase > m.fase
+            AND m3.estado = 'cancelada'
         )
       ORDER BY
-        CASE m.estado
-          WHEN 'en_proceso' THEN 1
-          WHEN 'pendiente'  THEN 2
-          WHEN 'completada' THEN 3
-          WHEN 'rechazada'  THEN 4
-          ELSE 5
-        END,
-        m.actualizado_en DESC
-      LIMIT 30
+        COALESCE(m.actualizado_en, m.creado_en) DESC,
+        m.id DESC
+      LIMIT 80
     `);
 
     res.json(rows.map(r => ({
@@ -82,6 +96,19 @@ router.get("/samples", async (req, res) => {
       order_code:   r.codigo_orden    || null,
       plant:        r.planta          || null,
       shift:        r.grupo_turno     || null,
+      reactor:      (() => {
+        const nombre = String(r.nombre_reactor || "").trim();
+        const codigo = String(r.codigo_reactor || "").trim();
+        const inParens = nombre.match(/\(([^)]+)\)/);
+        if (inParens?.[1]) return inParens[1].trim();
+        // Código corto tipo V901 / V-472 (no el recurso largo C20301R1)
+        const short = (nombre.match(/\b(V-?\d{2,4}(?:\s*\/\s*V-?\d{2,4})?|[A-Z]\d{3,4}(?:\s*\/\s*[A-Z]\d{3,4})?)\b/i) || [])[1];
+        if (short) return short.replace(/\s+/g, "");
+        if (codigo && !/^C\d/i.test(codigo) && codigo.length <= 12) return codigo;
+        if (nombre && nombre.length <= 12 && !/^C\d/i.test(nombre)) return nombre;
+        return codigo || nombre || null;
+      })(),
+      fase:         r.fase || 1,
       analyst:      r.analista_nombre || null,
       unread_chat:  Number(r.unread_chat) || 0,
       updated_at:   r.actualizado_en,

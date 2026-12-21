@@ -1,17 +1,19 @@
 const STATUS = {
-  pending:     { label: "Pendiente",   classes: "bg-gray-100 dark:bg-gray-800 border-gray-300 dark:border-gray-600 text-gray-600 dark:text-gray-300" },
-  in_progress: { label: "En Proceso",  classes: "bg-blue-50 dark:bg-blue-950 border-blue-400 dark:border-blue-500 text-blue-600 dark:text-blue-300" },
-  completed:   { label: "Completado",  classes: "bg-green-50 dark:bg-green-950 border-green-400 dark:border-green-500 text-green-600 dark:text-green-300" },
-  rejected:    { label: "Rechazado",   classes: "bg-red-50 dark:bg-red-950 border-red-400 dark:border-red-500 text-red-600 dark:text-red-300" },
-  cancelled:   { label: "Cancelado",   classes: "bg-zinc-100 dark:bg-zinc-900 border-zinc-400 dark:border-zinc-600 text-zinc-500 dark:text-zinc-400" },
+  pending:     { label: "Pendiente",  classes: "bg-slate-100 dark:bg-slate-800/80 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-600" },
+  in_progress: { label: "En Proceso", classes: "bg-blue-100 dark:bg-blue-950/70 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800" },
+  completed:   { label: "Completado", classes: "bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800" },
+  rejected:    { label: "Rechazado",  classes: "bg-rose-100 dark:bg-rose-950/70 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800" },
+  cancelled:   { label: "Cancelado",  classes: "bg-zinc-100 dark:bg-zinc-900 text-zinc-500 dark:text-zinc-400 border-zinc-200 dark:border-zinc-700" },
 };
 
 export default function SampleStatusBadge({ status, size = "sm" }) {
   const cfg = STATUS[status] || STATUS.pending;
-  const padding = size === "lg" ? "px-4 py-2 text-base" : "px-3 py-1 text-sm";
+  const padding = size === "lg" ? "px-3.5 py-1.5 text-sm" : "px-2.5 py-1 text-xs";
   return (
-    <span className={`inline-flex items-center gap-2 font-bold rounded-full border-2 ${cfg.classes} ${padding}`}>
-      <span className={`w-2 h-2 rounded-full flex-shrink-0 ${status === "in_progress" ? "bg-blue-500 animate-pulse" : "bg-current"}`} />
+    <span
+      key={status}
+      className={`inline-flex items-center font-black tracking-tight rounded-xl border ui-transition animate-chip-in ${cfg.classes} ${padding}`}
+    >
       {cfg.label}
     </span>
   );

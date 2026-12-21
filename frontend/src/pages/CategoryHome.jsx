@@ -1,99 +1,202 @@
-import { useNavigate } from "react-router-dom";
-import { FlaskConical, Droplets, Package, Beaker, Sun, Moon } from "lucide-react";
-import { useTheme } from "../context/ThemeContext";
+import { Link, useNavigate } from "react-router-dom";
+import { FlaskConical, Droplets, Package, Cylinder, Microscope, ArrowRight, User, Lock } from "lucide-react";
+import { PUBLIC_NAV_HEADER, PUBLIC_NAV_INNER, PUBLIC_NAV_LOGO, PUBLIC_NAV_CTRL } from "../lib/publicNavbar";
+import { PT_ENABLED, MICRO_ENABLED } from "../config/featureFlags";
+import { CATEGORIES } from "../lib/categories";
+import TicketSearch from "../components/TicketSearch";
 
 const CATS = [
   {
     title: "Orden de Producción",
     desc: "Seguimiento de órdenes de producción QC",
     icon: FlaskConical,
-    bg: "bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:hover:bg-indigo-950/50",
-    iconBg: "bg-indigo-600",
-    border: "border-indigo-200 hover:border-indigo-400 dark:border-indigo-800 dark:hover:border-indigo-600",
-    text: "text-indigo-700 dark:text-indigo-300",
+    accent: "#6366f1",
     path: "/ordenes",
+    ready: true,
   },
   {
-    title: "Tanques",
-    desc: "Control de calidad de tanques",
+    title: CATEGORIES.micro.label,
+    desc: "Solicitudes de análisis microbiológico del jefe de turno",
+    icon: Microscope,
+    accent: CATEGORIES.micro.accent,
+    path: MICRO_ENABLED ? CATEGORIES.micro.basePath : null,
+    ready: MICRO_ENABLED,
+    restricted: true,
+  },
+  {
+    title: CATEGORIES.pt.label,
+    desc: "Control de calidad de los tanques de producto",
+    icon: Cylinder,
+    accent: "#8b5cf6",
+    path: PT_ENABLED ? CATEGORIES.pt.basePath : null,
+    ready: PT_ENABLED,
+  },
+  {
+    title: "Análisis de Muestra",
+    desc: "Registro y seguimiento de análisis de laboratorio",
     icon: Droplets,
-    bg: "bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 dark:hover:bg-blue-950/50",
-    iconBg: "bg-blue-600",
-    border: "border-blue-200 hover:border-blue-400 dark:border-blue-800 dark:hover:border-blue-600",
-    text: "text-blue-700 dark:text-blue-300",
+    accent: "#3b82f6",
     path: "/tanques",
+    ready: false,
   },
   {
-    title: "Materias Primas",
-    desc: "Análisis de materias primas Bulk y Embasado",
+    title: "Materia Prima",
+    desc: "Control de calidad de materias primas",
     icon: Package,
-    bg: "bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/30 dark:hover:bg-emerald-950/50",
-    iconBg: "bg-emerald-600",
-    border: "border-emerald-200 hover:border-emerald-400 dark:border-emerald-800 dark:hover:border-emerald-600",
-    text: "text-emerald-700 dark:text-emerald-300",
+    accent: "#10b981",
     path: "/materias-primas",
-  },
-  {
-    title: "Análisis Varios",
-    desc: "Análisis generales y parámetros libres",
-    icon: Beaker,
-    bg: "bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/30 dark:hover:bg-violet-950/50",
-    iconBg: "bg-violet-600",
-    border: "border-violet-200 hover:border-violet-400 dark:border-violet-800 dark:hover:border-violet-600",
-    text: "text-violet-700 dark:text-violet-300",
-    path: "/analisis-varios",
+    ready: false,
   },
 ];
 
+const DISABLED_ACCENT = "#cbd5e1";
+
+/** Ola idéntica al mock (asset trazado desde el diseño). */
+function WaveDecor() {
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute inset-0 rounded-2xl overflow-hidden"
+      style={{
+        backgroundImage: "url(/card-wave.png)",
+        backgroundRepeat: "no-repeat",
+        backgroundPosition: "center bottom",
+        backgroundSize: "100% 100%",
+      }}
+    />
+  );
+}
+
 export default function CategoryHome() {
   const navigate = useNavigate();
-  const { dark, toggle } = useTheme();
+
+  const onCatClick = (cat) => {
+    if (!cat.path) return;
+    navigate(cat.path);
+  };
 
   return (
-    <div className="min-h-screen bg-gray-100 dark:bg-gray-950 flex flex-col transition-colors">
-      {/* Header */}
-      <header className="bg-white dark:bg-gray-900 border-b-2 border-gray-200 dark:border-gray-800 sticky top-0 z-20 shadow-sm h-16">
-        <div className="w-full h-full px-5 flex items-center justify-between">
-          <img src="/LogoKao.png" alt="KAO" className="h-8 w-auto flex-shrink-0" />
-          <button
-            onClick={toggle}
-            title={dark ? "Cambiar a modo claro" : "Cambiar a modo oscuro"}
-            className="flex items-center gap-2 px-4 py-3 rounded-xl border-2 border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:border-gray-300 dark:hover:border-gray-600 active:scale-95 transition-all font-semibold text-sm min-h-[48px]"
+    <div className="min-h-screen flex flex-col transition-colors relative overflow-hidden bg-[#f4f6fa]">
+      {/* Fondo corporativo Kao */}
+      <div className="pointer-events-none absolute inset-0 overflow-hidden enter-fade" aria-hidden="true">
+        <img
+          src="/bk-kao-01.png"
+          alt=""
+          className="absolute inset-0 w-full h-full object-cover object-top"
+          width={1920}
+          height={1080}
+          decoding="async"
+        />
+      </div>
+
+      <header className={`relative z-20 ${PUBLIC_NAV_HEADER} bg-white/80 backdrop-blur-md enter-fade`}>
+        <div className={PUBLIC_NAV_INNER}>
+          <img src="/LogoKao.png" alt="KAO" className={PUBLIC_NAV_LOGO} />
+          <TicketSearch />
+
+          <Link
+            to="/login"
+            className={`ml-auto flex items-center gap-2 px-2 ${PUBLIC_NAV_CTRL} text-sm font-medium text-slate-600 dark:text-gray-300 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors flex-shrink-0`}
           >
-            {dark
-              ? <><Sun size={18} className="text-amber-400" /> Modo claro</>
-              : <><Moon size={18} className="text-indigo-500" /> Modo oscuro</>
-            }
-          </button>
+            <User size={16} strokeWidth={2} />
+            <span className="hidden sm:inline">Analistas</span>
+          </Link>
         </div>
       </header>
 
-      {/* Main */}
-      <main className="flex-1 flex flex-col items-center justify-center px-4 sm:px-6 py-10">
+      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 sm:px-8 py-10">
         <div className="w-full max-w-5xl">
-          <div className="mb-8">
-            <h1 className="text-3xl sm:text-4xl font-black text-gray-900 dark:text-white leading-tight mb-2">
+          <div className="mb-10 text-center">
+            <h1 style={{ "--enter-delay": "80ms" }} className="enter-up text-[1.85rem] sm:text-4xl font-extrabold text-slate-800 dark:text-white tracking-tight leading-tight mb-2">
               ¿Qué vas a registrar?
             </h1>
-            <p className="text-gray-500 dark:text-gray-400 text-lg font-medium">Toca una opción para empezar</p>
+            <p style={{ "--enter-delay": "150ms" }} className="enter-up text-slate-500 dark:text-gray-400 text-base sm:text-lg font-medium">
+              Toca una opción para empezar
+            </p>
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
-            {CATS.map(cat => {
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 sm:gap-6">
+            {CATS.map((cat, i) => {
               const Icon = cat.icon;
+              const interactive = cat.ready;
+              const accent = interactive ? cat.accent : DISABLED_ACCENT;
               return (
                 <button
-                  key={cat.path}
-                  onClick={() => navigate(cat.path)}
-                  className="group relative text-left rounded-2xl shadow-sm active:scale-[0.96] active:shadow-inner transition-all duration-150 overflow-hidden border-2 bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700 hover:border-indigo-300 hover:shadow-md min-h-[160px]"
+                  key={cat.title}
+                  type="button"
+                  onClick={() => onCatClick(cat)}
+                  style={{ "--enter-delay": `${220 + i * 45}ms` }}
+                  className={`enter-up group relative text-left rounded-[1.15rem] overflow-hidden border transition-all duration-200 aspect-[2.15/1] min-h-[140px] sm:min-h-[152px] cursor-pointer active:scale-[0.985] ${
+                    interactive
+                      ? "border-slate-200/80 dark:border-gray-700 bg-white dark:bg-gray-900 shadow-[0_10px_32px_rgba(15,23,42,0.07)] dark:shadow-none hover:-translate-y-0.5 hover:shadow-[0_16px_40px_rgba(15,23,42,0.11)]"
+                      : "border-slate-200 dark:border-gray-800 bg-slate-100/90 dark:bg-gray-900/60 shadow-none hover:-translate-y-0.5 hover:bg-slate-100 hover:shadow-[0_10px_28px_rgba(15,23,42,0.06)]"
+                  }`}
                 >
-                  <div className={`h-2 w-full ${cat.iconBg}`} />
-                  <div className="p-5 sm:p-6">
-                    <div className={`w-14 h-14 rounded-xl flex items-center justify-center mb-4 ${cat.iconBg}`}>
-                      <Icon size={28} className="text-white" />
+                  <div
+                    className="absolute inset-x-0 top-0 h-[5px]"
+                    style={{ background: accent }}
+                  />
+                  {interactive && <WaveDecor />}
+
+                  <div className="relative h-full flex items-center gap-4 sm:gap-5 px-5 sm:px-6 py-5">
+                    <div
+                      className="relative flex-shrink-0 w-14 h-14 sm:w-[3.75rem] sm:h-[3.75rem] rounded-[0.85rem] flex items-center justify-center shadow-sm"
+                      style={{ backgroundColor: accent }}
+                    >
+                      <Icon size={28} className="text-white" strokeWidth={2} />
+                      {cat.restricted && (
+                        <span
+                          className="absolute -bottom-1.5 -right-1.5 w-7 h-7 rounded-full bg-white border-2 flex items-center justify-center shadow-sm"
+                          style={{ borderColor: accent }}
+                          aria-hidden
+                        >
+                          <Lock size={13} strokeWidth={2.5} style={{ color: accent }} />
+                        </span>
+                      )}
                     </div>
-                    <h2 className="font-black text-xl sm:text-2xl text-gray-900 dark:text-white leading-tight mb-1">{cat.title}</h2>
-                    <p className="text-gray-500 dark:text-gray-400 text-base leading-snug">{cat.desc}</p>
+
+                    <div className="min-w-0 flex-1">
+                      <h2 className={`font-bold text-base sm:text-xl leading-snug ${
+                        interactive ? "text-slate-900 dark:text-white" : "text-slate-400 dark:text-gray-500"
+                      }`}>
+                        {cat.title}
+                        {cat.restricted && <span className="sr-only"> (restringido)</span>}
+                      </h2>
+                      <p className={`text-sm sm:text-[0.95rem] leading-snug mt-1 line-clamp-2 ${
+                        interactive ? "text-slate-500 dark:text-gray-400" : "text-slate-400 dark:text-gray-600"
+                      }`}>
+                        {cat.desc}
+                      </p>
+                      {!interactive && (
+                        <span className="mt-2 inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-slate-200 text-slate-500 dark:bg-gray-800 dark:text-gray-400">
+                          Próximamente
+                        </span>
+                      )}
+                      {interactive && cat.restricted && (
+                        <span
+                          className="mt-2 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold"
+                          style={{ backgroundColor: `${accent}1a`, color: accent }}
+                        >
+                          <Lock size={11} strokeWidth={2.5} aria-hidden />
+                          Con PIN · jefe de turno y analistas
+                        </span>
+                      )}
+                    </div>
+
+                    <div
+                      className="flex-shrink-0 w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center transition-all duration-200 group-hover:scale-105 group-hover:shadow-sm"
+                      style={{ backgroundColor: `${accent}18` }}
+                    >
+                      {cat.restricted ? (
+                        <Lock size={19} strokeWidth={2.5} style={{ color: accent }} aria-hidden />
+                      ) : (
+                        <ArrowRight
+                          size={20}
+                          className="transition-transform duration-200 group-hover:translate-x-0.5"
+                          style={{ color: accent }}
+                        />
+                      )}
+                    </div>
                   </div>
                 </button>
               );
@@ -102,7 +205,7 @@ export default function CategoryHome() {
         </div>
       </main>
 
-      <footer className="text-center text-gray-400 dark:text-gray-600 text-sm py-5">
+      <footer style={{ "--enter-delay": "500ms" }} className="enter-fade relative z-10 text-center text-slate-400 dark:text-gray-600 text-sm py-5">
         QC Track · Control de Calidad
       </footer>
     </div>

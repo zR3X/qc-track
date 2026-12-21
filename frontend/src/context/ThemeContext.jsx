@@ -1,23 +1,16 @@
-import { createContext, useContext, useState, useEffect } from "react";
+import { createContext, useContext, useEffect } from "react";
 
 const ThemeContext = createContext(null);
 
+/** Tema fijo en claro — el toggle queda deshabilitado en toda la web. */
 export function ThemeProvider({ children }) {
-  const [dark, setDark] = useState(() => {
-    const saved = localStorage.getItem("qc_theme");
-    if (saved) return saved === "dark";
-    return window.matchMedia("(prefers-color-scheme: dark)").matches;
-  });
-
   useEffect(() => {
-    document.documentElement.classList.toggle("dark", dark);
-    localStorage.setItem("qc_theme", dark ? "dark" : "light");
-  }, [dark]);
-
-  const toggle = () => setDark(d => !d);
+    document.documentElement.classList.remove("dark");
+    try { localStorage.setItem("qc_theme", "light"); } catch {}
+  }, []);
 
   return (
-    <ThemeContext.Provider value={{ dark, toggle }}>
+    <ThemeContext.Provider value={{ dark: false, toggle: () => {} }}>
       {children}
     </ThemeContext.Provider>
   );

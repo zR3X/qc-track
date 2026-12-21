@@ -8,6 +8,18 @@ const db = require("./db");
 const jwt = require("jsonwebtoken");
 const JWT_SECRET = process.env.JWT_SECRET || "qc-track-secret-key-change-in-production-2026";
 const nowUTC = () => new Date().toISOString().slice(0, 19).replace("T", " ");
+const fs = require("fs");
+const { gzipJson, gzipAssets } = require("./lib/gzip");
+const distPath = path.join(__dirname, "..", "frontend", "dist");
+
+function readAppVersion() {
+  try {
+    const raw = fs.readFileSync(path.join(distPath, "version.json"), "utf8");
+    return JSON.parse(raw)?.version || null;
+  } catch {
+    return null;
+  }
+}
 
 const app = express();
 const server = http.createServer(app);
@@ -18,6 +30,7 @@ app.set("io", io);
 
 app.use(cors());
 app.use(express.json());
+app.use(gzipJson());
 
 app.use((req, res, next) => {
   console.log(`${req.method} ${req.url}`);
@@ -30,7 +43,7 @@ db.execute(`
     id INT AUTO_INCREMENT PRIMARY KEY,
     muestra_id INT NOT NULL,
     sender_name VARCHAR(255) NOT NULL,
-    sender_role ENUM('operator','analyst','jefe_turno') NOT NULL,
+    sender_role ENUM('operator','analyst','jefe_turno','gerente') NOT NULL,
     body TEXT NOT NULL,
     leido TINYINT(1) NOT NULL DEFAULT 0,
     leido_operador TINYINT(1) NOT NULL DEFAULT 0,
@@ -45,8 +58,9 @@ db.execute("ALTER TABLE chat_messages ADD COLUMN leido_operador TINYINT(1) NOT N
   .catch(() => {});
 
 // Alinear roles de chat permitidos con los roles reales del sistema
-db.execute("ALTER TABLE chat_messages MODIFY COLUMN sender_role ENUM('operator','analyst','jefe_turno') NOT NULL")
-  .catch(() => {});
+const CHAT_ROLE_DDL = "sender_role ENUM('operator','analyst','jefe_turno','gerente') NOT NULL";
+db.execute(`ALTER TABLE chat_messages MODIFY COLUMN ${CHAT_ROLE_DDL}`)
+  .catch(e => console.error("chat_messages.sender_role:", e.message));
 
 // Columnas de aprobación del jefe de turno: un ADD COLUMN por ALTER (compatible MySQL 5.7 / 8 / MariaDB)
 async function ensureMuestrasApprovalColumns() {
@@ -98,44 +112,20 @@ db.execute("ALTER TABLE muestras ADD COLUMN confirmado_en DATETIME NULL DEFAULT 
     if (!dup) console.error("Migración confirmado_en:", e.code || e.errno, msg);
   });
 
-// Columna ticket: número de ticket compartido entre todas las fases de una misma orden
+// Columna ticket: número de ticket compartido entre todas las fases de una misma orden.
+// Ya no equivale al id (sale de contador_tickets), así que no se "repara" contra el id.
 db.execute("ALTER TABLE muestras ADD COLUMN ticket INT NULL")
-  .then(async () => {
-    // Reparar tickets huérfanos (apuntan a un id que no existe) → usar el id de la muestra
-    try {
-      const [orphans] = await db.execute(
-        "SELECT id, ticket FROM muestras WHERE ticket IS NOT NULL AND ticket != 0 AND ticket != id"
-      );
-      for (const row of orphans) {
-        const [[exists]] = await db.execute("SELECT id FROM muestras WHERE id = ? LIMIT 1", [row.ticket]);
-        if (!exists) {
-          await db.execute("UPDATE muestras SET ticket = id WHERE id = ?", [row.id]);
-          console.log(`Ticket huérfano reparado: muestra ${row.id} (era ${row.ticket})`);
-        }
-      }
-    } catch (e) {
-      console.error("Reparación ticket:", e.message);
-    }
-  })
   .catch(e => {
     const msg = String(e.message || "");
     const dup = e.errno === 1060 || e.code === "ER_DUP_FIELDNAME" || msg.includes("Duplicate column name") || msg.includes("already exists");
     if (!dup) console.error("Migración ticket:", e.code || e.errno, msg);
-    // Si la columna ya existe, igual intentar la reparación
-    else {
-      db.execute("SELECT id, ticket FROM muestras WHERE ticket IS NOT NULL AND ticket != 0 AND ticket != id")
-        .then(async ([orphans]) => {
-          for (const row of orphans) {
-            const [[exists]] = await db.execute("SELECT id FROM muestras WHERE id = ? LIMIT 1", [row.ticket]);
-            if (!exists) {
-              await db.execute("UPDATE muestras SET ticket = id WHERE id = ?", [row.id]);
-              console.log(`Ticket huérfano reparado: muestra ${row.id} (era ${row.ticket})`);
-            }
-          }
-        })
-        .catch(err => console.error("Reparación ticket:", err.message));
-    }
   });
+
+// Último ticket emitido por categoría (op, pt): numeración consecutiva de órdenes nuevas
+db.execute(`CREATE TABLE IF NOT EXISTS contador_tickets (
+  categoria VARCHAR(20) PRIMARY KEY,
+  ultimo INT NOT NULL DEFAULT 0
+)`).catch(e => console.error("Tabla contador_tickets:", e.message));
 
 // Columna resultado_porcentaje en pasos_muestra
 db.execute("ALTER TABLE pasos_muestra ADD COLUMN resultado_porcentaje DECIMAL(5,2) NULL")
@@ -213,30 +203,147 @@ db.execute(`CREATE TABLE IF NOT EXISTS ordenes_selladas (
 db.execute("ALTER TABLE ordenes_selladas ADD UNIQUE KEY uk_codigo_orden (codigo_orden)")
   .catch(() => {}); // ya existe o tabla recién creada
 
-// Socket.io — rooms por muestra
-io.on("connection", (socket) => {
-  socket.on("join-room", (sampleId) => {
-    socket.join(`muestra-${sampleId}`);
-  });
+// Tablas de Producto Terminado: misma estructura que las de Orden de Producción
+const { CATEGORIES, getCategory } = require("./lib/categories");
 
-  socket.on("leave-room", (sampleId) => {
-    socket.leave(`muestra-${sampleId}`);
-  });
+function isDuplicateColumnError(e) {
+  const msg = String(e?.message || "");
+  return e?.errno === 1060 || e?.code === "ER_DUP_FIELDNAME"
+    || msg.includes("Duplicate column name") || msg.includes("already exists");
+}
 
-  socket.on("send-message", async ({ sampleId, senderName, senderRole, body }) => {
-    if (!sampleId || !body?.trim()) return;
+async function addColumnIfMissing(table, ddl) {
+  try {
+    await db.execute(`ALTER TABLE \`${table}\` ADD COLUMN ${ddl}`);
+  } catch (e) {
+    if (!isDuplicateColumnError(e)) console.error(`Migración ${table}:`, e.code || e.errno, e.message);
+  }
+}
+
+async function ensureCategoryTables(T, base) {
+  const keys = ["muestras", "pasos", "historial", "registro", "chat", "selladas"];
+  for (const key of keys) {
     try {
+      await db.execute(`CREATE TABLE IF NOT EXISTS \`${T[key]}\` LIKE \`${base[key]}\``);
+    } catch (e) {
+      console.error(`Tabla ${T[key]}:`, e.message);
+    }
+  }
+  const columns = [
+    [T.muestras, "aprobacion_pendiente TINYINT(1) NOT NULL DEFAULT 0"],
+    [T.muestras, "aprobacion_resultado ENUM('aprobado','rechazado') NULL DEFAULT NULL"],
+    [T.muestras, "aprobado_por INT NULL DEFAULT NULL"],
+    [T.muestras, "aprobado_en DATETIME NULL DEFAULT NULL"],
+    [T.muestras, "fase INT NOT NULL DEFAULT 1"],
+    [T.muestras, "confirmado_operador TINYINT(1) NOT NULL DEFAULT 0"],
+    [T.muestras, "confirmado_en DATETIME NULL DEFAULT NULL"],
+    [T.muestras, "ticket INT NULL"],
+    [T.muestras, "turno_analista VARCHAR(20) NULL"],
+    [T.muestras, "grupo_analista VARCHAR(20) NULL"],
+    [T.pasos, "resultado_porcentaje DECIMAL(5,2) NULL"],
+    [T.chat, "leido_operador TINYINT(1) NOT NULL DEFAULT 0"],
+  ];
+  for (const [table, ddl] of columns) await addColumnIfMissing(table, ddl);
+  try {
+    await db.execute(`ALTER TABLE \`${T.muestras}\` MODIFY COLUMN grupo_analista VARCHAR(20) NULL`);
+  } catch (e) {
+    console.error(`${T.muestras}.grupo_analista widen:`, e.message);
+  }
+  try {
+    await db.execute(`ALTER TABLE \`${T.chat}\` MODIFY COLUMN ${CHAT_ROLE_DDL}`);
+  } catch (e) {
+    console.error(`${T.chat}.sender_role:`, e.message);
+  }
+}
+const categoryTablesReady = (async () => {
+  await ensureCategoryTables(CATEGORIES.pt, CATEGORIES.op);
+  await ensureCategoryTables(CATEGORIES.micro, CATEGORIES.op);
+})().catch(e => console.error("ensureCategoryTables:", e.message));
+
+// Vistas de planta (Hidrogenación separada, T413 en Quaternarios, D-3 en Hidrogenación)
+const { migratePlantViews } = require("./lib/plant-views");
+categoryTablesReady
+  .then(() => migratePlantViews(db, CATEGORIES.op))
+  .then(() => migratePlantViews(db, CATEGORIES.pt))
+  .catch(e => console.error("Vistas de planta:", e.message));
+
+// Rol gerente de producción (corrige tickets con su PIN, igual que el jefe de turno)
+db.execute("ALTER TABLE usuarios MODIFY COLUMN rol ENUM('admin','analista','jefe_turno','gerente') NOT NULL")
+  .catch(e => console.error("usuarios.rol:", e.message));
+
+// Turno (auto por hora) y grupo (A/B/C/D/Mixto, manual) del laboratorio; independientes del turno de planta
+addColumnIfMissing("usuarios", "turno_analista VARCHAR(20) NULL")
+  .catch(e => console.error("usuarios.turno_analista:", e.message));
+addColumnIfMissing("usuarios", "grupo_analista VARCHAR(20) NULL")
+  .catch(e => console.error("usuarios.grupo_analista:", e.message));
+addColumnIfMissing("muestras", "turno_analista VARCHAR(20) NULL")
+  .catch(e => console.error("muestras.turno_analista:", e.message));
+addColumnIfMissing("muestras", "grupo_analista VARCHAR(20) NULL")
+  .catch(e => console.error("muestras.grupo_analista:", e.message));
+// Ampliar si quedó en VARCHAR(5) (antes solo A–D)
+db.execute("ALTER TABLE usuarios MODIFY COLUMN grupo_analista VARCHAR(20) NULL")
+  .catch(e => console.error("usuarios.grupo_analista widen:", e.message));
+db.execute("ALTER TABLE muestras MODIFY COLUMN grupo_analista VARCHAR(20) NULL")
+  .catch(e => console.error("muestras.grupo_analista widen:", e.message));
+
+// Migración: contraseñas → PIN (admin 1122, resto 002, 003, …)
+const { migrateUserPins } = require("./middleware/pins");
+migrateUserPins(db)
+  .then((r) => {
+    if (r?.skipped) console.log("PINs de usuarios: ya migrados");
+    else console.log(`PINs de usuarios: actualizados (${r?.updated ?? 0})`);
+  })
+  .catch((e) => console.error("Migración de PINs:", e.message));
+
+// Socket.io — rooms por muestra
+const { resolveGerenteSender } = require("./lib/gerente-chat");
+const CHAT_SENDER_ROLES = ["operator", "analyst", "gerente"];
+
+io.on("connection", (socket) => {
+  const appVersion = readAppVersion();
+  if (appVersion) socket.emit("app-version", { version: appVersion });
+
+  // Acepta `sampleId` (Orden de Producción) o `{ sampleId, category }`
+  const roomOf = (arg) => {
+    const { sampleId, category } = arg && typeof arg === "object" ? arg : { sampleId: arg };
+    return `${getCategory(category).roomPrefix}muestra-${sampleId}`;
+  };
+
+  socket.on("join-room", (arg) => {
+    socket.join(roomOf(arg));
+  });
+
+  socket.on("leave-room", (arg) => {
+    socket.leave(roomOf(arg));
+  });
+
+  socket.on("send-message", async ({ sampleId, senderName, senderRole, body, category, token } = {}) => {
+    if (!sampleId || !body?.trim() || !CHAT_SENDER_ROLES.includes(senderRole)) return;
+    const T = getCategory(category);
+    if (!T.enabled) return;
+    try {
+      let name = String(senderName || "").trim().slice(0, 255) || (senderRole === "operator" ? "Operador" : "Analista");
+      if (senderRole === "gerente") {
+        name = await resolveGerenteSender(token, T.id);
+        if (!name) {
+          socket.emit("chat-error", {
+            code: "gerente-expired",
+            error: "El permiso de gerente venció, vuelve a ingresar el PIN",
+          });
+          return;
+        }
+      }
       const [result] = await db.execute(
-        "INSERT INTO chat_messages (muestra_id, sender_name, sender_role, body, created_at) VALUES (?,?,?,?,?)",
-        [sampleId, senderName, senderRole, body.trim(), nowUTC()]
+        `INSERT INTO \`${T.chat}\` (muestra_id, sender_name, sender_role, body, created_at) VALUES (?,?,?,?,?)`,
+        [sampleId, name, senderRole, body.trim(), nowUTC()]
       );
       const [[msg]] = await db.execute(
-        "SELECT id, muestra_id, sender_name, sender_role, body, leido, created_at FROM chat_messages WHERE id=?",
+        `SELECT id, muestra_id, sender_name, sender_role, body, leido, created_at FROM \`${T.chat}\` WHERE id=?`,
         [result.insertId]
       );
-      io.to(`muestra-${sampleId}`).emit("new-message", msg);
+      io.to(roomOf({ sampleId, category: T.id })).emit("new-message", msg);
       // Tablero TV y otras vistas globales: solo señal de cambio (sin saturar)
-      io.emit("display-changed", {
+      io.emit(`${T.eventPrefix}display-changed`, {
         type: "chat",
         sampleId: Number(sampleId),
         sender_role: msg.sender_role,
@@ -288,271 +395,79 @@ function broadcast(event, data) {
   }
 }
 
-// Endpoint público: crear muestra (sin auth)
-app.post("/api/new-sample", async (req, res) => {
-  console.log("POST /api/new-sample reached");
-  const {
-    product_name, batch, description,
-    grupo_turno, numero_empleado, nombre_empleado, apellido_empleado,
-    planta, codigo_reactor, nombre_reactor, codigo_material, nombre_material,
-    codigo_orden, fases, comentarios,
-  } = req.body;
-  if (!product_name) return res.status(400).json({ error: "Nombre de producto requerido" });
-
-  try {
-    const year = new Date().getFullYear();
-
-    // Bloquear si la orden ya fue terminada (sellada o confirmado_operador)
-    if (codigo_orden) {
-      const codigo = String(codigo_orden).trim();
-      let sellada = null;
-      try {
-        const { findOrdenSellada } = require("./routes/ordenes");
-        sellada = await findOrdenSellada(codigo);
-      } catch (e) {
-        const [[row]] = await db.execute(
-          "SELECT id, planta, sellada_en FROM ordenes_selladas WHERE codigo_orden = ? LIMIT 1",
-          [codigo]
-        );
-        if (row) sellada = row;
-      }
-      if (sellada) {
-        return res.status(409).json({
-          error: `La orden ${codigo_orden} ya fue terminada y no se puede volver a registrar.`,
-          sellada: true,
-        });
-      }
-    }
-
-    // Bloquear si ya existe una fase activa (no confirmada) para este numero de orden
-    if (codigo_orden) {
-      const [[activeRow]] = await db.execute(
-        `SELECT m.id, m.estado, m.fase
-         FROM muestras m
-         JOIN Registo_ccr rc ON rc.muestra_id = m.id
-         WHERE rc.codigo_orden = ?
-           AND m.estado NOT IN ('cancelada', 'completada', 'rechazada')
-         LIMIT 1`,
-        [codigo_orden]
-      );
-      if (activeRow) {
-        return res.status(409).json({
-          error: `La orden ${codigo_orden} tiene la fase ${activeRow.fase || 1} activa. Debe completarse antes de registrar una nueva fase.`,
-        });
-      }
-    }
-
-    // Calcular número de fase si viene codigo_orden (independiente de reintentos)
-    let fase = 1;
-    if (codigo_orden) {
-      const [[maxRow]] = await db.execute(
-        `SELECT MAX(m.fase) as max_fase
-         FROM muestras m
-         JOIN Registo_ccr rc ON rc.muestra_id = m.id
-         WHERE rc.codigo_orden = ?`,
-        [codigo_orden]
-      );
-      if (maxRow?.max_fase) fase = Number(maxRow.max_fase) + 1;
-    }
-
-    const [result] = await db.execute(
-      "INSERT INTO muestras (codigo, nombre_producto, lote, descripcion, asignado_a, creado_por, creado_en, fase, ticket) VALUES (?,?,?,?,?,?,?,?,0)",
-      [`OP-0`, product_name, batch || null, description || null, null, null, nowUTC(), fase]
-    );
-    const sampleId = result.insertId;
-    const code = `OP-${sampleId}`;
-    await db.execute("UPDATE muestras SET codigo=? WHERE id=?", [code, sampleId]);
-
-    // Ticket compartido solo al crear fase 2+: hereda el ticket de la primera fase.
-    // Fase 1 siempre usa su propio id (evita heredar valores basura).
-    let ticket = sampleId;
-    if (codigo_orden && fase > 1) {
-      const [[firstRow]] = await db.execute(
-        `SELECT COALESCE(NULLIF(m.ticket, 0), m.id) AS ticket
-         FROM muestras m
-         JOIN Registo_ccr rc ON rc.muestra_id = m.id
-         WHERE rc.codigo_orden = ?
-         ORDER BY m.id ASC
-         LIMIT 1`,
-        [codigo_orden]
-      );
-      if (firstRow?.ticket) {
-        ticket = Number(firstRow.ticket);
-      }
-    }
-    await db.execute("UPDATE muestras SET ticket=? WHERE id=?", [ticket, sampleId]);
-
-    const [stepTypes] = await db.execute(
-      "SELECT id, nombre FROM tipos_paso WHERE activo=1 ORDER BY orden"
-    );
-    if (stepTypes.length) {
-      const values = stepTypes.map(st => [sampleId, st.id]);
-      await db.query("INSERT INTO pasos_muestra (muestra_id, tipo_paso_id) VALUES ?", [values]);
-      // Marcar "Entrega" como aprobado automáticamente
-      const entrega = stepTypes.find(st => st.nombre === "Ingreso");
-      if (entrega) {
-        await db.execute(
-          "UPDATE pasos_muestra SET estado='aprobado', completado_en=? WHERE muestra_id=? AND tipo_paso_id=?",
-          [nowUTC(), sampleId, entrega.id]
-        );
-      }
-    }
-
-    await db.execute(
-      "INSERT INTO historial_muestras (muestra_id, accion, estado_nuevo, realizado_por, realizado_en) VALUES (?,?,?,?,?)",
-      [sampleId, "muestra_creada", "pendiente", null, nowUTC()]
-    );
-
-    const [[sample]] = await db.execute("SELECT * FROM muestras WHERE id=?", [sampleId]);
-
-    const STATUS_PASO = { pendiente: "pending", en_proceso: "in_progress", aprobado: "passed", fallido: "failed", omitido: "skipped" };
-    const [stepsRaw] = await db.execute(`
-      SELECT pm.id, pm.muestra_id, pm.estado, pm.notas,
-             tp.nombre as step_name, tp.orden as order_index, tp.color
-      FROM pasos_muestra pm
-      JOIN tipos_paso tp ON pm.tipo_paso_id = tp.id
-      WHERE pm.muestra_id = ?
-      ORDER BY tp.orden
-    `, [sampleId]);
-
-    const steps = stepsRaw.map(r => ({
-      id:          r.id,
-      sample_id:   r.muestra_id,
-      status:      STATUS_PASO[r.estado] || r.estado,
-      step_name:   r.step_name,
-      order_index: r.order_index,
-      color:       r.color,
-      notes:       r.notas || null,
-    }));
-
-    const fullSample = {
-      id: sample.id, code: sample.codigo, product_name: sample.nombre_producto,
-      batch: sample.lote, description: sample.descripcion, status: "pending",
-      attempt: sample.intento, fase: sample.fase || 1, assigned_to: sample.asignado_a,
-      created_by: sample.creado_por, created_at: sample.creado_en, updated_at: sample.actualizado_en,
-      ticket: ticket,
-      codigo_orden: codigo_orden || null, grupo_turno: grupo_turno || null,
-      numero_empleado: numero_empleado || null, nombre_empleado: nombre_empleado || null,
-      apellido_empleado: apellido_empleado || null, planta: planta || null,
-      codigo_reactor: codigo_reactor || null, nombre_reactor: nombre_reactor || null,
-      codigo_material: codigo_material || null, nombre_material: nombre_material || null,
-      fases: fases || null, comentarios: comentarios || null, steps,
-    };
-
-    if (grupo_turno && numero_empleado) {
-      await db.execute(
-        `INSERT INTO Registo_ccr
-          (muestra_id, grupo_turno, codigo_orden, numero_empleado, nombre_empleado, apellido_empleado,
-           planta, codigo_reactor, nombre_reactor, codigo_material, nombre_material, fases, comentarios, noti)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,1)`,
-        [
-          sampleId, grupo_turno, codigo_orden || null, numero_empleado,
-          nombre_empleado || null, apellido_empleado || null, planta || null,
-          codigo_reactor || null, nombre_reactor || null, codigo_material || null,
-          nombre_material || null, fases || null, comentarios || null,
-        ]
-      );
-    }
-
-    broadcast("new-sample", { id: fullSample.id, code: fullSample.code, product_name: fullSample.product_name, created_at: fullSample.created_at });
-    io.emit("new-sample", { id: fullSample.id, code: fullSample.code, product_name: fullSample.product_name, created_at: fullSample.created_at });
-
-    res.status(201).json(fullSample);
-  } catch (e) {
-    console.error(e);
-    res.status(500).json({ error: "Error al crear muestra" });
-  }
-});
-
-// Confirmar/descartar muestra desde la vista pública del operador (antes del router de samples)
-app.post("/api/samples/:id/dismiss", async (req, res) => {
-  const { id } = req.params;
-  try {
-    await db.execute(
-      "UPDATE muestras SET confirmado_operador=1, confirmado_en=? WHERE id=?",
-      [nowUTC(), id]
-    );
-
-    // Al Terminar: sellar el codigo_orden para que no se vuelva a ingresar
-    const [[ccr]] = await db.execute(
-      "SELECT codigo_orden, planta, codigo_reactor, nombre_reactor FROM Registo_ccr WHERE muestra_id = ? LIMIT 1",
-      [id]
-    );
-    if (ccr?.codigo_orden) {
-      const codigo = String(ccr.codigo_orden).trim();
-      const [[existing]] = await db.execute(
-        "SELECT id FROM ordenes_selladas WHERE codigo_orden = ? LIMIT 1",
-        [codigo]
-      );
-      if (!existing) {
-        await db.execute(
-          "INSERT INTO ordenes_selladas (codigo_orden, planta, reactor, sellada_en) VALUES (?,?,?,?)",
-          [codigo, ccr.planta || "", ccr.nombre_reactor || ccr.codigo_reactor || null, nowUTC()]
-        );
-      }
-    }
-
-    io.emit("sample-dismissed", { id: Number(id), codigo_orden: ccr?.codigo_orden || null });
-    res.json({ ok: true, codigo_orden: ccr?.codigo_orden || null, sellada: !!ccr?.codigo_orden });
-  } catch (e) {
-    console.error("Error en dismiss:", e.message);
-    res.status(500).json({ error: "Error al confirmar muestra" });
-  }
-});
-
-// Restaurar muestra: deshacer la confirmación del operador
-app.post("/api/samples/:id/restore", async (req, res) => {
-  const { id } = req.params;
-  try {
-    await db.execute(
-      "UPDATE muestras SET confirmado_operador=0, confirmado_en=NULL WHERE id=?",
-      [id]
-    );
-    io.emit("sample-restored", { id: Number(id) });
-    res.json({ ok: true });
-  } catch (e) {
-    console.error("Error en restore:", e.message);
-    res.status(500).json({ error: "Error al restaurar muestra" });
-  }
-});
-
-// Obtener lista de IDs ya confirmados por el operador
-app.get("/api/samples/dismissed", async (req, res) => {
-  try {
-    const [rows] = await db.execute(
-      "SELECT id FROM muestras WHERE confirmado_operador=1"
-    );
-    res.json(rows.map(r => r.id));
-  } catch (e) {
-    res.status(500).json({ error: "Error al obtener confirmados" });
-  }
-});
-
 app.get("/api/health", (req, res) => res.json({ status: "ok" }));
 
+const { createLifecycleRouter } = require("./routes/lifecycle");
+const { createSamplesRouter } = require("./routes/samples");
+const { createCcrRouter } = require("./routes/ccr");
+const { createChatRouter } = require("./routes/chat");
+const { createOrdenesRouter } = require("./routes/ordenes");
+const { createTicketEditRouter } = require("./routes/ticket-edit");
+
+// Orden de Producción en /api/*, Tanques de Producto en /api/pt/* y Microbiología en /api/micro/*
+// (mismas rutas, tablas propias)
+const CATEGORY_MOUNTS = [["/api", CATEGORIES.op], ["/api/pt", CATEGORIES.pt], ["/api/micro", CATEGORIES.micro]];
+for (const [base, T] of CATEGORY_MOUNTS.slice(1)) {
+  app.use(base, (req, res, next) => {
+    if (!T.enabled) {
+      return res.status(503).json({ error: `${T.label} está desactivado por el momento` });
+    }
+    categoryTablesReady.then(() => next());
+  });
+}
+for (const [base, T] of CATEGORY_MOUNTS) {
+  app.use(base,              createLifecycleRouter(T, { broadcast }));
+  app.use(`${base}/samples/public`, createTicketEditRouter(T, { broadcast }));
+  app.use(`${base}/samples`, createSamplesRouter(T));
+  app.use(`${base}/ccr`,     createCcrRouter(T));
+  app.use(`${base}/chat`,    createChatRouter(T));
+  app.use(`${base}/ordenes`, createOrdenesRouter(T));
+}
+
 app.use("/api/auth",      require("./routes/auth"));
-app.use("/api/samples",   require("./routes/samples"));
 app.use("/api/users",     require("./routes/users"));
 app.use("/api/steps",     require("./routes/steps"));
-app.use("/api/ccr",       require("./routes/ccr"));
-app.use("/api/chat",      require("./routes/chat"));
 app.use("/api/analytics", require("./routes/analytics"));
 app.use("/api/audit",     require("./routes/audit"));
 app.use("/api/display",   require("./routes/display"));
-app.use("/api/presence",  require("./routes/presence"));
+const presenceRoutes = require("./routes/presence");
+app.use("/api/presence",  presenceRoutes);
+if (typeof presenceRoutes.startSweeper === "function") presenceRoutes.startSweeper(io);
 app.use("/api/tanques",         require("./routes/tanques"));
 app.use("/api/materias-primas", require("./routes/materias-primas"));
 app.use("/api/analisis-varios", require("./routes/analisis-varios"));
 app.use("/api/lookup",          require("./routes/lookup"));
-app.use("/api/ordenes",         require("./routes/ordenes"));
 
-// Servir frontend compilado en producción
-const distPath = path.join(__dirname, "..", "frontend", "dist");
-app.use(express.static(distPath));
+app.get("/api/app-version", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({ version: readAppVersion() });
+});
+
+app.get("/api/app-env", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  res.json({
+    env: process.env.APP_ENV === "pruebas" ? "pruebas" : "produccion",
+    features: { analysisParams: process.env.ANALYSIS_PARAMS_ENABLED !== "0" },
+  });
+});
+
+// Servir frontend compilado en producción (JS/CSS de /assets comprimidos)
+app.use(gzipAssets(distPath));
+app.use(express.static(distPath, {
+  setHeaders(res, filePath) {
+    const name = path.basename(filePath);
+    if (name === "index.html" || name === "version.json") {
+      res.setHeader("Cache-Control", "no-store");
+    } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+      res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+    }
+  },
+}));
 
 // Catch-all: servir index.html para rutas que no sean /api/*
 app.get("*", (req, res, next) => {
   if (req.path.startsWith("/api/")) return next();
+  res.setHeader("Cache-Control", "no-store");
   res.sendFile(path.join(distPath, "index.html"));
 });
 

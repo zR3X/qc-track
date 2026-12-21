@@ -1,8 +1,10 @@
 import { useState, useEffect } from "react";
 import { useParams, Link } from "react-router-dom";
 import axios from "axios";
-import { ArrowLeft, Clock, PlusCircle, RotateCcw, Ban, User } from "lucide-react";
+import { ArrowLeft, Clock, PlusCircle, RotateCcw, Ban, User, Pencil, PencilLine, Unlock } from "lucide-react";
+import TicketEditEvidence, { roleLabel } from "../components/TicketEditEvidence";
 import { fmtDateTime } from "../utils/date";
+import { useCategory } from "../context/CategoryContext";
 
 const STATUS_CONFIG = {
   // español (BD)
@@ -19,6 +21,9 @@ const STATUS_CONFIG = {
 const ACTION_CONFIG = {
   muestra_creada:    { label: "Muestra creada",    Icon: PlusCircle, color: "text-indigo-500 dark:text-indigo-400", ring: "ring-indigo-500/30 dark:ring-indigo-400/20", bg: "bg-indigo-50 dark:bg-indigo-950/40" },
   paso_actualizado:  { label: "Paso actualizado",  Icon: Clock,      color: "text-gray-500 dark:text-gray-400",    ring: "ring-gray-300 dark:ring-gray-700",           bg: "bg-white dark:bg-gray-900" },
+  resultado_corregido:{ label: "Resultado corregido", Icon: Pencil, color: "text-violet-500 dark:text-violet-400", ring: "ring-violet-400/30 dark:ring-violet-500/20", bg: "bg-violet-50 dark:bg-violet-950/40" },
+  ticket_editado:    { label: "Ticket editado",    Icon: PencilLine, color: "text-white",                          ring: "ring-amber-300 dark:ring-amber-700",         bg: "bg-amber-500" },
+  edicion_desbloqueada:{ label: "Edición desbloqueada", Icon: Unlock, color: "text-amber-500 dark:text-amber-400", ring: "ring-amber-400/30 dark:ring-amber-500/20", bg: "bg-amber-50 dark:bg-amber-950/40" },
   reintento_iniciado:{ label: "Nuevo intento",     Icon: RotateCcw,  color: "text-amber-500 dark:text-amber-400",  ring: "ring-amber-400/30 dark:ring-amber-500/20",   bg: "bg-amber-50 dark:bg-amber-950/40" },
   muestra_cancelada: { label: "Muestra cancelada", Icon: Ban,        color: "text-zinc-500 dark:text-zinc-400",    ring: "ring-zinc-400/30 dark:ring-zinc-600/30",     bg: "bg-zinc-50 dark:bg-zinc-900/60" },
 };
@@ -37,6 +42,7 @@ function HistoryEntry({ entry }) {
   const actionCfg = ACTION_CONFIG[entry.accion] || ACTION_CONFIG.paso_actualizado;
   const { Icon } = actionCfg;
   const dateStr = fmtDateTime(entry.realizado_en);
+  const isEdit = entry.accion === "ticket_editado";
 
   return (
     <div className="relative flex gap-4">
@@ -47,7 +53,7 @@ function HistoryEntry({ entry }) {
 
       {/* Content */}
       <div className="flex-1 pb-6">
-        <div className="bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-800 rounded-xl p-4 shadow-sm dark:shadow-none">
+        <div className={`bg-white dark:bg-gray-900 border rounded-xl p-4 shadow-sm dark:shadow-none ${isEdit ? "border-amber-300 dark:border-amber-700/70" : "border-gray-200 dark:border-gray-800"}`}>
           <div className="flex items-start justify-between gap-2 flex-wrap">
             <div className="flex-1 min-w-0">
               {entry.accion === "muestra_creada" && (
@@ -64,6 +70,16 @@ function HistoryEntry({ entry }) {
                   {entry.nombre_paso || "Paso"}
                 </p>
               )}
+              {entry.accion === "resultado_corregido" && (
+                <p className="text-sm font-semibold text-gray-900 dark:text-white">
+                  {entry.nombre_paso || "Paso"} — resultado corregido
+                </p>
+              )}
+              {isEdit && (
+                <p className="text-sm font-bold text-amber-800 dark:text-amber-200">
+                  Ticket editado{entry.performed_by_name ? ` por ${[entry.performed_by_name, roleLabel(entry.performed_by_role)].filter(Boolean).join(" · ")}` : ""}
+                </p>
+              )}
               {(entry.accion === "reintento_iniciado" || entry.accion === "muestra_cancelada") && (
                 <div className="flex items-center gap-2 mt-1.5">
                   <StatusPill status={entry.estado_anterior} />
@@ -71,7 +87,8 @@ function HistoryEntry({ entry }) {
                   <StatusPill status={entry.estado_nuevo} />
                 </div>
               )}
-              {entry.accion === "paso_actualizado" && entry.estado_anterior !== entry.estado_nuevo && (
+              {((entry.accion === "paso_actualizado" && entry.estado_anterior !== entry.estado_nuevo) ||
+                (entry.accion === "resultado_corregido" && entry.estado_anterior && entry.estado_anterior !== entry.estado_nuevo)) && (
                 <div className="flex items-center gap-2 mt-1.5">
                   <StatusPill status={entry.estado_anterior} />
                   <span className="text-gray-400 dark:text-gray-600 text-xs">→</span>
@@ -96,7 +113,14 @@ function HistoryEntry({ entry }) {
             </div>
           </div>
 
-          {entry.notas && (
+          {isEdit ? (
+            <TicketEditEvidence
+              notes={entry.notas}
+              by={{ name: entry.performed_by_name, role: entry.performed_by_role }}
+              showHeader={false}
+              className="mt-2"
+            />
+          ) : entry.notas && (
             <p className="mt-2 text-xs text-gray-500 dark:text-gray-400 bg-gray-50 dark:bg-gray-800/60 rounded-lg px-3 py-2 italic">
               "{entry.notas}"
             </p>
@@ -109,16 +133,17 @@ function HistoryEntry({ entry }) {
 
 export default function SampleHistory() {
   const { id } = useParams();
+  const category = useCategory();
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
 
   useEffect(() => {
-    axios.get(`/api/samples/${id}/history`)
+    axios.get(category.api(`/samples/${id}/history`))
       .then(res => setData(res.data))
       .catch(() => setError("No se pudo cargar el historial"))
       .finally(() => setLoading(false));
-  }, [id]);
+  }, [id, category]);
 
   if (loading) return (
     <div className="flex items-center justify-center h-64">
@@ -135,7 +160,7 @@ export default function SampleHistory() {
   return (
     <div className="p-4 lg:p-5 max-w-3xl">
       {/* Back */}
-      <Link to={`/samples/${id}`} className="inline-flex items-center gap-2 text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 text-sm mb-6 transition-colors">
+      <Link to={category.samplePath(id)} className="inline-flex items-center gap-2 text-gray-400 dark:text-gray-500 hover:text-gray-700 dark:hover:text-gray-300 text-sm mb-6 transition-colors">
         <ArrowLeft size={14} /> Volver a la muestra
       </Link>
 

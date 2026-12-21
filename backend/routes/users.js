@@ -1,32 +1,46 @@
 const express = require("express");
 const db = require("../db");
 const { authMiddleware } = require("../middleware/auth");
+const { normalizePin, nextAvailablePin } = require("../middleware/pins");
+const { CATEGORIES } = require("../lib/categories");
+const { toApiRole, toDbRole } = require("../lib/roles");
+const { normalizeAnalystGroup } = require("../lib/analyst-shifts");
 
 const router = express.Router();
 
 function toApiUser(u) {
-  const roleMap = { analista: "analyst", admin: "admin" };
   return {
-    id:         u.id,
-    username:   u.usuario,
-    role:       roleMap[u.rol] || "admin",
-    name:       u.nombre,
-    active:     u.activo,
-    created_at: u.creado_en,
+    id:            u.id,
+    username:      u.usuario,
+    role:          toApiRole(u.rol),
+    name:          u.nombre,
+    active:        u.activo,
+    created_at:    u.creado_en,
+    pin:           u.contrasena ?? undefined,
+    analyst_shift: u.turno_analista || null,
+    analyst_group: u.grupo_analista || null,
   };
 }
 
-// Lista pública de analistas (para asignar en pasos) + tickets activos
+function resolveGroupForRole(rolDB, rawGroup) {
+  if (rolDB !== "analista") return null;
+  return normalizeAnalystGroup(rawGroup, { required: false });
+}
+
 router.get("/analysts", authMiddleware(["admin", "analyst"]), async (req, res) => {
   try {
     const [rows] = await db.execute(`
       SELECT
         u.id,
         u.nombre AS name,
-        COALESCE(SUM(m.estado IN ('pendiente', 'en_proceso')), 0) AS active_count,
+        COALESCE(SUM(m.estado IN ('pendiente', 'en_proceso', 'rechazada')), 0) AS active_count,
         COALESCE(SUM(m.estado = 'en_proceso'), 0) AS in_progress_count
       FROM usuarios u
-      LEFT JOIN muestras m ON m.asignado_a = u.id
+      LEFT JOIN (
+        ${Object.values(CATEGORIES)
+          .map((T) => `SELECT asignado_a, estado FROM \`${T.muestras}\``)
+          .join(" UNION ALL ")}
+      ) m ON m.asignado_a = u.id
       WHERE u.rol = 'analista' AND u.activo = 1
       GROUP BY u.id, u.nombre
       ORDER BY u.nombre
@@ -46,7 +60,7 @@ router.get("/analysts", authMiddleware(["admin", "analyst"]), async (req, res) =
 router.get("/", authMiddleware(["admin"]), async (req, res) => {
   try {
     const [rows] = await db.execute(
-      "SELECT id, usuario, rol, nombre, activo, creado_en FROM usuarios ORDER BY creado_en DESC"
+      "SELECT id, usuario, contrasena, rol, nombre, activo, creado_en, turno_analista, grupo_analista FROM usuarios ORDER BY creado_en DESC"
     );
     res.json(rows.map(toApiUser));
   } catch (e) {
@@ -56,35 +70,55 @@ router.get("/", authMiddleware(["admin"]), async (req, res) => {
 
 router.post("/", authMiddleware(["admin"]), async (req, res) => {
   try {
-    const { username, password, role, name } = req.body;
-    if (!username || !password || !role || !name)
-      return res.status(400).json({ error: "Todos los campos son requeridos" });
-    if (!["admin", "analyst"].includes(role))
-      return res.status(400).json({ error: "Rol inválido" });
+    const { username, role, name } = req.body;
+    const pin = normalizePin(req.body.pin ?? req.body.password);
 
-    const [existing] = await db.execute("SELECT id FROM usuarios WHERE usuario=?", [username]);
+    if (!role || !name)
+      return res.status(400).json({ error: "Nombre y rol son requeridos" });
+    const rolDB = toDbRole(role);
+    if (!rolDB) return res.status(400).json({ error: "Rol inválido" });
+
+    let grupoAnalista;
+    try {
+      grupoAnalista = resolveGroupForRole(rolDB, req.body.analyst_group);
+    } catch (err) {
+      return res.status(err.status || 400).json({ error: err.message });
+    }
+
+    const assignedPin = pin || await nextAvailablePin(db, role);
+
+    const [pinTaken] = await db.execute(
+      "SELECT id FROM usuarios WHERE contrasena=?",
+      [assignedPin]
+    );
+    if (pinTaken.length) return res.status(409).json({ error: "Ese PIN ya está en uso" });
+
+    const usuario = (username && String(username).trim()) || assignedPin;
+
+    const [existing] = await db.execute("SELECT id FROM usuarios WHERE usuario=?", [usuario]);
     if (existing.length > 0) return res.status(409).json({ error: "El usuario ya existe" });
 
-    const rolDB = role === "analyst" ? "analista" : "admin";
     const [result] = await db.execute(
-      "INSERT INTO usuarios (usuario, contrasena, rol, nombre) VALUES (?,?,?,?)",
-      [username, password, rolDB, name]
+      "INSERT INTO usuarios (usuario, contrasena, rol, nombre, turno_analista, grupo_analista) VALUES (?,?,?,?,NULL,?)",
+      [usuario, assignedPin, rolDB, name, grupoAnalista]
     );
     const [rows] = await db.execute(
-      "SELECT id, usuario, rol, nombre, activo, creado_en FROM usuarios WHERE id=?",
+      "SELECT id, usuario, contrasena, rol, nombre, activo, creado_en, turno_analista, grupo_analista FROM usuarios WHERE id=?",
       [result.insertId]
     );
     res.status(201).json(toApiUser(rows[0]));
   } catch (e) {
+    console.error(e);
     res.status(500).json({ error: "Error del servidor" });
   }
 });
 
 router.put("/:id", authMiddleware(["admin"]), async (req, res) => {
   try {
-    const { name, username, role, active, password } = req.body;
+    const { name, username, role, active } = req.body;
+    const pin = normalizePin(req.body.pin ?? req.body.password);
+    const hasGroup = Object.prototype.hasOwnProperty.call(req.body, "analyst_group");
 
-    // Verificar que el nuevo username no esté en uso por otro usuario
     if (username) {
       const [existing] = await db.execute(
         "SELECT id FROM usuarios WHERE usuario=? AND id != ?",
@@ -94,13 +128,41 @@ router.put("/:id", authMiddleware(["admin"]), async (req, res) => {
         return res.status(409).json({ error: "El usuario ya está en uso" });
     }
 
-    if (password) {
-      await db.execute("UPDATE usuarios SET contrasena=? WHERE id=?", [password, req.params.id]);
+    if (pin) {
+      const [pinTaken] = await db.execute(
+        "SELECT id FROM usuarios WHERE contrasena=? AND id != ?",
+        [pin, req.params.id]
+      );
+      if (pinTaken.length) return res.status(409).json({ error: "Ese PIN ya está en uso" });
+      await db.execute("UPDATE usuarios SET contrasena=? WHERE id=?", [pin, req.params.id]);
     }
-    const rolDB = role === "analyst" ? "analista" : role === "admin" ? "admin" : null;
+
+    const rolDB = role ? toDbRole(role) : null;
+    if (role && !rolDB) return res.status(400).json({ error: "Rol inválido" });
+
+    const [[current]] = await db.execute(
+      "SELECT rol, turno_analista, grupo_analista FROM usuarios WHERE id=?",
+      [req.params.id]
+    );
+    if (!current) return res.status(404).json({ error: "Usuario no encontrado" });
+
+    const nextRol = rolDB || current.rol;
+    let turnoAnalista = current.turno_analista || null;
+    let grupoAnalista = current.grupo_analista || null;
+    if (nextRol !== "analista") {
+      turnoAnalista = null;
+      grupoAnalista = null;
+    } else if (hasGroup) {
+      try {
+        grupoAnalista = resolveGroupForRole(nextRol, req.body.analyst_group);
+      } catch (err) {
+        return res.status(err.status || 400).json({ error: err.message });
+      }
+    }
+
     await db.execute(
-      "UPDATE usuarios SET nombre=COALESCE(?,nombre), usuario=COALESCE(?,usuario), rol=COALESCE(?,rol), activo=COALESCE(?,activo) WHERE id=?",
-      [name ?? null, username ?? null, rolDB ?? null, active ?? null, req.params.id]
+      "UPDATE usuarios SET nombre=COALESCE(?,nombre), usuario=COALESCE(?,usuario), rol=COALESCE(?,rol), activo=COALESCE(?,activo), turno_analista=?, grupo_analista=? WHERE id=?",
+      [name ?? null, username ?? null, rolDB ?? null, active ?? null, turnoAnalista, grupoAnalista, req.params.id]
     );
     res.json({ success: true });
   } catch (e) {

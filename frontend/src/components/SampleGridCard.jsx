@@ -55,7 +55,7 @@ function SampleComment({ text, fase }) {
         <>
           <StickyNote size={10} className={`flex-shrink-0 mt-0.5 ${isFase ? "text-blue-400" : "text-amber-400"}`} />
           <p className="text-[10px] text-gray-500 dark:text-gray-400 leading-relaxed min-w-0 break-words">
-            {isFase && <span className="font-semibold text-blue-600 dark:text-blue-400 mr-1">Fase {fase}:</span>}
+            {isFase && <span className="font-semibold text-blue-600 dark:text-blue-400 mr-1">Etapa {fase}:</span>}
             {text}
           </p>
         </>
@@ -65,14 +65,18 @@ function SampleComment({ text, fase }) {
 }
 
 export const SampleGridCard = memo(function SampleGridCard({
-  sample, isNew, pinned, onPin, onChat, unreadChat, onCardClick, onNewPhase, onDismiss,
+  sample, isNew, isFocused, cardRef, pinned, onPin, onChat, unreadChat, onCardClick, onNewPhase, onDismiss,
 }) {
   const [confirmArchive, setConfirmArchive] = useState(false);
   const steps = (sample.steps || []).filter(s => !HIDDEN_STEPS.has(s.step_name));
   const accent = SAMPLE_ACCENT[sample.status] || SAMPLE_ACCENT.pending;
+  const operador = [sample.nombre_empleado?.split(" ")[0], sample.apellido_empleado?.split(" ")[0]].filter(Boolean).join(" ");
+  const turnoRaw = sample.grupo_turno ? String(sample.grupo_turno).toUpperCase() : "";
+  const turnoLabel = turnoRaw === "MIXTO" ? "Mixto" : turnoRaw || null;
 
   return (
     <div
+      ref={cardRef}
       role={onCardClick ? "link" : undefined}
       tabIndex={onCardClick ? 0 : undefined}
       onKeyDown={onCardClick ? (e) => {
@@ -87,7 +91,9 @@ export const SampleGridCard = memo(function SampleGridCard({
       } ${
         sample.status === "cancelled"
           ? "bg-zinc-50 dark:bg-zinc-900/60 border border-dashed border-zinc-300 dark:border-zinc-700 grayscale opacity-60 hover:opacity-80"
-          : isNew
+          : isFocused
+            ? "animate-focus-pulse border border-gray-200 dark:border-gray-800"
+            : isNew
             ? "bg-white dark:bg-gray-900 border-2 border-green-400 dark:border-green-500 shadow-[0_0_0_4px_rgba(74,222,128,0.25)] animate-new-sample"
             : pinned
               ? "bg-white dark:bg-gray-900 border-2 border-indigo-300 dark:border-indigo-700 shadow-md dark:shadow-none"
@@ -193,6 +199,34 @@ export const SampleGridCard = memo(function SampleGridCard({
         {/* Comentario del operador */}
         <SampleComment text={sample.comentarios} fase={sample.fase} />
 
+        {/* Operador + turno + fase */}
+        <div className="flex flex-col gap-1 min-w-0">
+          {operador ? (
+            <p className="text-sm font-bold text-indigo-800 dark:text-indigo-200 uppercase tracking-wide leading-none">
+              {operador}
+            </p>
+          ) : (
+            <p className="text-sm font-bold text-gray-400 dark:text-gray-500 uppercase tracking-wide leading-none">—</p>
+          )}
+          <div className="flex items-center gap-2 flex-wrap">
+            {turnoLabel && (
+              <span className="bg-indigo-50 dark:bg-indigo-950 text-indigo-700 dark:text-indigo-300 font-black text-xs px-2.5 py-0.5 rounded-full">
+                {turnoLabel}
+              </span>
+            )}
+            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold text-slate-500 bg-slate-100 border border-slate-200 dark:text-slate-400 dark:bg-slate-800 dark:border-slate-600">
+              Etapa {sample.fase || 1}
+            </span>
+            <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold border ${
+              (sample.attempt || 1) > 1
+                ? "text-amber-700 bg-amber-50 border-amber-200 dark:text-amber-300 dark:bg-amber-950/50 dark:border-amber-700/60"
+                : "text-slate-500 bg-slate-100 border-slate-200 dark:text-slate-400 dark:bg-slate-800 dark:border-slate-600"
+            }`}>
+              Intento {sample.attempt || 1}
+            </span>
+          </div>
+        </div>
+
         {/* Fila inferior: analista + fecha + estado + acciones */}
         <div className="flex items-center justify-between gap-2 border-t border-gray-100 dark:border-gray-800 pt-2.5">
           <div className="flex items-center gap-3 text-[10px] text-gray-400 dark:text-gray-500 min-w-0">
@@ -210,13 +244,6 @@ export const SampleGridCard = memo(function SampleGridCard({
 
           <div className="flex items-center gap-2 flex-shrink-0">
             <SampleStatusBadge status={sample.status} />
-            <span className={`text-xs px-2.5 py-0.5 rounded-full font-semibold flex-shrink-0 border ${
-              (sample.fase || 1) > 1
-                ? "bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 border-blue-300 dark:border-blue-700"
-                : "bg-gray-100 dark:bg-gray-800 text-gray-400 dark:text-gray-500 border-gray-200 dark:border-gray-700"
-            }`}>
-              Fase {sample.fase || 1}
-            </span>
             {sample.status !== "cancelled" && (
               <div className="flex items-center gap-1">
                 <button
@@ -263,7 +290,7 @@ export const SampleGridCard = memo(function SampleGridCard({
           </div>
         </div>
 
-        {/* Nueva Fase shortcut */}
+        {/* Nueva Etapa shortcut */}
         {onNewPhase && sample.status === "completed" && !!sample.approval_result && (
           <button
             type="button"
@@ -271,7 +298,7 @@ export const SampleGridCard = memo(function SampleGridCard({
             className="w-full flex items-center justify-center gap-1.5 py-2 px-3 bg-indigo-50 dark:bg-indigo-950/30 hover:bg-indigo-100 dark:hover:bg-indigo-950/60 text-indigo-600 dark:text-indigo-400 border-t border-indigo-100 dark:border-indigo-900/40 text-xs font-bold transition-all active:scale-[0.98] rounded-b-xl"
           >
             <Plus size={12} />
-            Nueva Fase
+            Nueva Etapa
           </button>
         )}
       </div>
