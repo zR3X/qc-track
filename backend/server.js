@@ -260,6 +260,22 @@ const categoryTablesReady = (async () => {
   await ensureCategoryTables(CATEGORIES.micro, CATEGORIES.op);
 })().catch(e => console.error("ensureCategoryTables:", e.message));
 
+// Índices de búsqueda en el registro (orden y planta se filtran en casi todas las vistas).
+// Idempotente: solo los crea la primera vez.
+const { ensureIndex } = require("./lib/db-indexes");
+const REGISTRO_INDEXES = [["idx_codigo_orden", ["codigo_orden"]], ["idx_planta", ["planta"]]];
+categoryTablesReady.then(async () => {
+  for (const T of Object.values(CATEGORIES)) {
+    for (const [name, cols] of REGISTRO_INDEXES) {
+      try {
+        if (await ensureIndex(db, T.registro, name, cols)) console.log(`Índice creado: ${T.registro}.${name}`);
+      } catch (e) {
+        console.error(`Índice ${T.registro}.${name}:`, e.message);
+      }
+    }
+  }
+});
+
 // Vistas de planta (Hidrogenación separada, T413 en Quaternarios, D-3 en Hidrogenación)
 const { migratePlantViews } = require("./lib/plant-views");
 categoryTablesReady

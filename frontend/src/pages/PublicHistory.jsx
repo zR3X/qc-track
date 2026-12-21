@@ -428,12 +428,15 @@ export default function PublicHistory() {
   }, [category]);
 
   const [editSample, setEditSample] = useState(null);
+  // Solo la planta abierta y sin pasos (el historial no los usa): antes bajaba todas las plantas
   const loadSamples = useCallback(() => (
-    axios.get(category.api("/samples/public"))
+    axios.get(category.api("/samples/public"), {
+      params: decodedPlanta ? { vista: "historial", planta: decodedPlanta } : { vista: "historial" },
+    })
       .then(r => setSamples(Array.isArray(r.data) ? r.data : []))
       .catch(() => setSamples((prev) => prev))
       .finally(() => setLoading(false))
-  ), [category]);
+  ), [category, decodedPlanta]);
 
   useEffect(() => { loadSamples(); }, [loadSamples]);
 

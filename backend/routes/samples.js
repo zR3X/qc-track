@@ -495,6 +495,8 @@ function createSamplesRouter(T = CATEGORIES.op) {
       let list = samples.map(toApiSample);
       // vista=activas (vista de planta): solo los grupos que el operador ve, sin el historial confirmado
       if (req.query.vista === "activas") list = selectPlantView(list, { focus: req.query.focus });
+      // vista=historial (PublicHistory): no usa los pasos, que son lo más pesado de la respuesta
+      if (req.query.vista === "historial") return res.json(list);
       const stepsMap = await getStepsForSamples(list.map(s => s.id));
       const result = list.map(s => ({ ...s, steps: stepsMap[s.id] || [] }));
 

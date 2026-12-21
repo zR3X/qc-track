@@ -314,7 +314,9 @@ Los cambios nuevos se hacen con TDD: primero la prueba que falla, luego el códi
 ```bash
 cd backend && npm test    # test/*.test.js (gzip, vista de planta)
 cd frontend && npm test   # test/*.test.js (lógica pura de src/lib)
+cd backend && npm run test:db   # test/db/*.test.js: endpoints e índices contra la base de PRUEBAS
 ```
+`test:db` fija `APP_ENV=pruebas` y `DB_NAME=qk-cc-muestras-pruebas` antes de cargar `db.js` (cuyo candado impide la base real), crea sus propios datos (`codigo_orden` 3999xxxx) y los borra al terminar.
 Conviene poner la lógica en funciones puras (`backend/lib`, `frontend/src/lib`) para poder probarla sin base de datos. Las carpetas `test/` no se despliegan.
 
 **Ojo con dependencias del backend:** `ACTUALIZAR.bat` **no corre `npm install`** en el servidor. Un `require` de un paquete nuevo tumba producción al reiniciar; usar módulos de Node o instalarlo a mano en el servidor antes de desplegar.
@@ -438,6 +440,8 @@ NODE_ENV=production
 ### Rendimiento: compresión y vista de planta
 - **Gzip sin dependencias** (`backend/lib/gzip.js`, solo `zlib`): `gzipJson()` comprime toda respuesta `res.json` de más de 1 KB si el navegador acepta gzip (JSON ~10× más chico); `gzipAssets(distPath)` sirve JS/CSS/SVG de `/assets` comprimidos una vez y en memoria (el bundle baja de 1.26 MB a ~340 KB), con caché `immutable`. `index.html` y `version.json` siguen sin comprimir y con `no-store`.
 - **Vista de planta solo con lo visible:** `PublicStatus` pide `GET {base}/samples/public?planta=X&vista=activas[&focus=<ticket>]`. Con `vista=activas` el servidor aplica `selectPlantView` (`backend/lib/plant-view.js`), la misma regla del navegador: agrupa por `codigo_orden || code || id`, toma la etapa más reciente (etapa → intento → actividad → id) y devuelve **todas las etapas** de los grupos cuya etapa más reciente no está confirmada, más el grupo de `?focus=`; los pasos solo se consultan para esas muestras. Antes cada pantalla bajaba todo el historial de su planta (hasta 2.5 MB cada 20 s y con cada evento). Sin `vista` el endpoint responde igual que antes (historial, `?orden=`, Dashboard).
+- **Historial público por planta y sin pasos:** `PublicHistory` pide `GET {base}/samples/public?vista=historial&planta=X`. Antes bajaba todas las plantas (~9 MB) y descartaba las demás en el navegador; ahora el servidor filtra la planta y con `vista=historial` no consulta ni manda los pasos (el historial no los usa; la trazabilidad trae los suyos). Multipropósitos: de ~9 MB a 954 KB (57 KB con gzip). La búsqueda del historial sigue siendo local sobre toda la planta (sin paginar).
+- **Índices de búsqueda:** al arrancar se crean, si faltan, `idx_codigo_orden` e `idx_planta` en `Registo_ccr`, `pt_registro_ccr` y `micro_registro_ccr` (`ensureIndex` en `backend/lib/db-indexes.js`, idempotente; compara el nombre de tabla sin mayúsculas porque MySQL en Windows lo guarda en minúsculas). La consulta de la vista de planta usa `UPPER(TRIM(rc.planta))`, que no aprovecha el índice de planta; el de orden sí se usa (búsquedas por orden, etapas, duplicados).
 - Por eso `NewSampleModal` ya no depende solo de la lista local para detectar "nueva etapa": junta las etapas locales con la consulta `?orden=` filtrada a esta planta (`orderStagesInPlant` en `frontend/src/lib/order-stages.js`); con Continuar también la hace (sin aviso de otra planta ni espera).
 
 ### Auto-refresh tras deploy (versión por build)
