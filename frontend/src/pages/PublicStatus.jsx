@@ -17,6 +17,7 @@ import MicroRequestModal from "../components/MicroRequestModal";
 import { isTicketEditable } from "../lib/ticket-edit";
 import SearchBar from "../components/SearchBar";
 import { getSocket } from "../lib/socket";
+import { createLatest, createLiveSync } from "../lib/live-sync";
 import { SampleGridCard, HIDDEN_STEPS } from "../components/SampleGridCard";
 import ChatPanel from "../components/ChatPanel";
 import SampleRowModal from "../components/SampleRowModal";
@@ -1715,6 +1716,10 @@ function PublicStatusView() {
     catch { return new Set(); }
   });
   const recentDismissRef = useRef(new Map());
+  const liveRef = useRef(null); // createLiveSync de esta vista
+  const [latestList] = useState(createLatest);
+  const [latestDismissed] = useState(createLatest);
+  const [latestUnread] = useState(createLatest);
   const dismissSample = useCallback((id) => {
     recentDismissRef.current.set(Number(id), Date.now());
     setDismissedIds(prev => {
@@ -1728,7 +1733,11 @@ function PublicStatusView() {
       dates[Number(id)] = new Date().toISOString();
       localStorage.setItem(confirmedAtKey, JSON.stringify(dates));
     } catch {}
-    axios.post(category.api(`/samples/${id}/dismiss`)).catch(() => {});
+    axios.post(category.api(`/samples/${id}/dismiss`)).catch(() => {
+      // No llegó al servidor: la siguiente revisión devuelve el ticket a la lista
+      recentDismissRef.current.delete(Number(id));
+      liveRef.current?.retrySoon();
+    });
   }, [category, dismissedKey, confirmedAtKey]);
 
   const [showModal, setShowModal] = useState(false);
@@ -1817,6 +1826,7 @@ function PublicStatusView() {
 
   const loadSamples = useCallback(async (opts = {}) => {
     const silent = opts.silent === true;
+    const vigente = latestList(); // una respuesta vieja no debe pisar a una más nueva
     if (!silent) setLoadingList(true);
     try {
       // Solo lo que la vista muestra (grupos sin confirmar + el ticket de ?focus=), no todo el historial
@@ -1830,14 +1840,18 @@ function PublicStatusView() {
       if (df) params.date_from = df;
       if (dt) params.date_to = dt;
       const r = await axios.get(category.api("/samples/public"), { params });
-      setSamples(r.data);
+      if (vigente()) setSamples(r.data);
+      return true;
     } catch {
+      if (!vigente()) return true;
       if (!silent) setSamples([]);
+      liveRef.current?.retrySoon();
+      return false;
     } finally {
       if (!silent) setLoadingList(false);
-      setHasLoaded(true);
+      if (vigente()) setHasLoaded(true);
     }
-  }, [apiSearch, statusFilter, plantaFilter, dateFrom, dateTo, focusKey, category]);
+  }, [apiSearch, statusFilter, plantaFilter, dateFrom, dateTo, focusKey, category, latestList]);
 
   // El esqueleto solo aparece si la primera carga tarda; si llega rápido se evita el parpadeo.
   useEffect(() => {
@@ -1867,24 +1881,21 @@ function PublicStatusView() {
 
   // La BD manda: los IDs guardados en el navegador pueden ser de tablas ya reiniciadas.
   // Se respetan unos segundos las confirmaciones locales cuyo POST aún no llega al servidor.
-  useEffect(() => {
-    let cancelled = false;
-    const sync = async () => {
-      let server;
-      try { server = await fetchServerDismissed(category); } catch { return; }
-      if (cancelled || !server) return;
-      const now = Date.now();
-      for (const [id, ts] of recentDismissRef.current) {
-        if (now - ts < RECENT_DISMISS_MS) server.add(id);
-        else recentDismissRef.current.delete(id);
-      }
-      persistDismissed(category, server);
-      setDismissedIds(prev => (sameIdSet(prev, server) ? prev : server));
-    };
-    sync();
-    const id = setInterval(sync, 20000);
-    return () => { cancelled = true; clearInterval(id); };
-  }, [category]);
+  const loadDismissed = useCallback(async () => {
+    const vigente = latestDismissed();
+    let server;
+    try { server = await fetchServerDismissed(category); } catch { return false; }
+    // Si entretanto llegó una confirmación / restauración, esta lista ya es vieja: se vuelve a pedir
+    if (!server || !vigente()) return false;
+    const now = Date.now();
+    for (const [id, ts] of recentDismissRef.current) {
+      if (now - ts < RECENT_DISMISS_MS) server.add(id);
+      else recentDismissRef.current.delete(id);
+    }
+    persistDismissed(category, server);
+    setDismissedIds(prev => (sameIdSet(prev, server) ? prev : server));
+    return true;
+  }, [category, latestDismissed]);
 
   useEffect(() => {
     loadSamples();
@@ -1895,7 +1906,7 @@ function PublicStatusView() {
     localStorage.setItem(pinnedKey, JSON.stringify(pinnedIds));
   }, [pinnedIds, pinnedKey]);
 
-  // Actualización automática: sockets + poll + al volver a la pestaña
+  // Actualización automática por sockets (el respaldo está en createLiveSync)
   useEffect(() => {
     const socket = getSocket();
 
@@ -1930,9 +1941,14 @@ function PublicStatusView() {
 
     const handleNewSample = () => scheduleReload(150);
     const handleAssigned = () => scheduleReload();
-    const handleDisplayChanged = () => scheduleReload(200);
+    const handleDisplayChanged = (payload) => {
+      // Los mensajes de chat no cambian la lista, solo los contadores de sin leer
+      if (payload?.type === "chat" || payload?.type === "chat-read") return;
+      scheduleReload(200);
+    };
 
     const handleDismissed = ({ id }) => {
+      latestDismissed();
       setDismissedIds(prev => {
         const next = new Set(prev);
         next.add(Number(id));
@@ -1948,6 +1964,8 @@ function PublicStatusView() {
     };
 
     const handleRestored = ({ id }) => {
+      latestDismissed();
+      recentDismissRef.current.delete(Number(id));
       setDismissedIds(prev => {
         const next = new Set(prev);
         next.delete(Number(id));
@@ -1975,23 +1993,11 @@ function PublicStatusView() {
     ];
     listeners.forEach(([name, fn]) => socket.on(category.evt(name), fn));
 
-    // Respaldo: si se pierde un evento, la lista se sincroniza sola
-    const pollId = setInterval(() => scheduleReload(0), 20000);
-
-    const onVisible = () => {
-      if (document.visibilityState === "visible") scheduleReload(0);
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    window.addEventListener("focus", onVisible);
-
     return () => {
       listeners.forEach(([name, fn]) => socket.off(category.evt(name), fn));
-      clearInterval(pollId);
       if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
-      document.removeEventListener("visibilitychange", onVisible);
-      window.removeEventListener("focus", onVisible);
     };
-  }, [scheduleReload, category, dismissedKey, confirmedAtKey]);
+  }, [scheduleReload, category, dismissedKey, confirmedAtKey, latestDismissed]);
 
 
   const activityAt = (s) => {
@@ -2156,29 +2162,56 @@ function PublicStatusView() {
     );
   }, []);
 
-  // Polling mensajes no leídos + socket
+  // Mensajes sin leer del operador
+  const loadUnread = useCallback(async () => {
+    const vigente = latestUnread();
+    try {
+      const r = await axios.get(category.api("/chat/unread-operator/counts"));
+      if (!vigente()) return true;
+      const map = {};
+      r.data.forEach(row => { map[row.muestra_id] = row.count; });
+      setUnreadOperatorChat(map);
+      return true;
+    } catch {
+      if (!vigente()) return true;
+      liveRef.current?.retrySoon();
+      return false;
+    }
+  }, [category, latestUnread]);
+
   useEffect(() => {
-    const load = () =>
-      axios.get(category.api("/chat/unread-operator/counts"))
-        .then(r => {
-          const map = {};
-          r.data.forEach(row => { map[row.muestra_id] = row.count; });
-          setUnreadOperatorChat(map);
-        })
-        .catch(() => {});
-    load();
-    const id = setInterval(load, 10000);
     const socket = getSocket();
     const onChat = (payload) => {
-      if (payload?.type === "chat" || payload?.type === "chat-read") load();
+      // Lo que escribe el operador no cuenta como "sin leer" para el operador
+      if (payload?.type === "chat" && payload.sender_role !== "operator") loadUnread();
     };
     const displayEvt = category.evt("display-changed");
+    const readEvt = category.evt("chat-read-operator");
     socket.on(displayEvt, onChat);
+    socket.on(readEvt, loadUnread);
     return () => {
-      clearInterval(id);
       socket.off(displayEvt, onChat);
+      socket.off(readEvt, loadUnread);
     };
-  }, [category]);
+  }, [category, loadUnread]);
+
+  // Respaldo del socket: al reconectar, al volver a la pestaña y de vez en cuando se pide todo otra vez
+  useEffect(() => {
+    loadDismissed().then((ok) => { if (!ok) liveRef.current?.retrySoon(); });
+    loadUnread();
+    const live = createLiveSync({
+      socket: getSocket(),
+      sync: async () => {
+        const ok = await Promise.all([loadSamplesRef.current({ silent: true }), loadDismissed(), loadUnread()]);
+        return ok.every(Boolean);
+      },
+    });
+    liveRef.current = live;
+    return () => {
+      live.stop();
+      liveRef.current = null;
+    };
+  }, [loadDismissed, loadUnread]);
 
   const hasActiveListFilters =
     Boolean(apiSearch) ||

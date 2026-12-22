@@ -444,6 +444,14 @@ NODE_ENV=production
 - **Índices de búsqueda:** al arrancar se crean, si faltan, `idx_codigo_orden` e `idx_planta` en `Registo_ccr`, `pt_registro_ccr` y `micro_registro_ccr` (`ensureIndex` en `backend/lib/db-indexes.js`, idempotente; compara el nombre de tabla sin mayúsculas porque MySQL en Windows lo guarda en minúsculas). La consulta de la vista de planta usa `UPPER(TRIM(rc.planta))`, que no aprovecha el índice de planta; el de orden sí se usa (búsquedas por orden, etapas, duplicados).
 - Por eso `NewSampleModal` ya no depende solo de la lista local para detectar "nueva etapa": junta las etapas locales con la consulta `?orden=` filtrada a esta planta (`orderStagesInPlant` en `frontend/src/lib/order-stages.js`); con Continuar también la hace (sin aviso de otra planta ni espera).
 
+### Tiempo real sin polling (vista de planta)
+- **Regla:** lo rápido es el socket; el polling es solo respaldo. No agregar `setInterval` con peticiones: usar `createLiveSync` (`frontend/src/lib/live-sync.js`), que vuelve a pedir los datos al (re)conectar el socket, al volver a la pestaña, cada 20 s si el socket está caído (o si falló la última consulta, `retrySoon()`) y cada 5 min con el socket conectado.
+- `PublicStatus` lo usa para lista, confirmados y mensajes sin leer (antes 10–20 s cada uno: de 16 a 3 peticiones por minuto por pantalla); `useDataEpochSync` también. `createLatest()` descarta respuestas viejas que llegan tarde.
+- Como ya no hay polling que lo tape, **toda ruta que cambie algo visible en planta debe emitir su evento**. Se agregaron `chat-read-operator` `{ sampleId }` (el operador leyó el chat; no usa `display-changed / chat-read` porque ese apaga la alarma del tablero, que es del analista) y `sample-deleted` + `display-changed` al eliminar un ticket desde el panel de admin.
+- `display-changed` de tipo `chat` / `chat-read` solo actualiza los contadores de sin leer, no recarga la lista.
+- `ChatPanel` vuelve a entrar a su sala y pide los mensajes perdidos al reconectar.
+- Pendiente (siguen con polling): Dashboard (notificaciones 5 s, sin leer 10 s, contadores 30 s), historial público, tablero `/display`, presencia (30 s) y `app-version` (60 s).
+
 ### Auto-refresh tras deploy (versión por build)
 - Cada `npm run build` genera una versión nueva (`__APP_VERSION__` en el bundle + `frontend/dist/version.json`, ver `frontend/vite.config.js`).
 - Tras copiar `dist` y reiniciar PM2, todas las PCs se actualizan solas: el servidor emite `app-version` por Socket.IO al conectar y expone `GET /api/app-version` (el cliente consulta cada 60 s y al volver a la pestaña).

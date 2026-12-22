@@ -1663,6 +1663,10 @@ function createSamplesRouter(T = CATEGORIES.op) {
   router.delete("/:id", authMiddleware(["admin"]), async (req, res) => {
     try {
       await db.execute(`DELETE FROM ${T.muestras} WHERE id=?`, [req.params.id]);
+      const io = req.app.get("io");
+      const id = Number(req.params.id);
+      io?.emit(ev("sample-deleted"), { id });
+      io?.emit(ev("display-changed"), { reason: "ticket-delete", id });
       res.json({ success: true });
     } catch (e) {
       res.status(500).json({ error: "Error del servidor" });

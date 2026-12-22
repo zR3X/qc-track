@@ -78,8 +78,25 @@ export default function ChatPanel({ sampleId, sampleCode, senderName, senderRole
   useEffect(() => {
     if (!sampleId) return;
     const socket = getSocket();
+    const room = { sampleId, category: category.id };
 
-    const onConnect = () => setConnected(true);
+    // Al reconectar el servidor ya no nos tiene en la sala: se vuelve a entrar y se piden los mensajes perdidos
+    const onConnect = () => {
+      setConnected(true);
+      socket.emit("join-room", room);
+      axios.get(category.api(`/chat/${sampleId}`))
+        .then(r => {
+          setMessages(prev => {
+            const known = new Set(r.data.map(m => m.id));
+            return [...r.data, ...prev.filter(m => !known.has(m.id))];
+          });
+          if (isAtBottomRef.current) setTimeout(() => scrollToBottom(), 30);
+          if (readOnly) return;
+          axios.put(category.api(`/chat/${sampleId}/${senderRole === "analyst" ? "read" : "read-operator"}`)).catch(() => {});
+          onRead?.(sampleId);
+        })
+        .catch(() => {});
+    };
     const onDisconnect = () => setConnected(false);
     const onMessage = (msg) => {
       setMessages(prev => {
@@ -109,7 +126,6 @@ export default function ChatPanel({ sampleId, sampleCode, senderName, senderRole
       setText((prev) => prev || lastSentRef.current);
     };
 
-    const room = { sampleId, category: category.id };
     socket.emit("join-room", room);
     socket.on("connect", onConnect);
     socket.on("disconnect", onDisconnect);

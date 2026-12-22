@@ -85,10 +85,14 @@ function createChatRouter(T = CATEGORIES.op) {
   // PUT /:sampleId/read-operator — operador marca mensajes de analista/jefe_turno/gerente como leídos (público)
   router.put("/:sampleId/read-operator", async (req, res) => {
     try {
-      await db.execute(
+      const [result] = await db.execute(
         `UPDATE \`${T.chat}\` SET leido_operador=1 WHERE muestra_id=? AND sender_role IN ('analyst','jefe_turno','gerente') AND leido_operador=0`,
         [req.params.sampleId]
       );
+      // Evento propio: "display-changed / chat-read" es del analista y apaga la alarma del tablero
+      if (result.affectedRows) {
+        req.app.get("io")?.emit(ev("chat-read-operator"), { sampleId: Number(req.params.sampleId) });
+      }
       res.json({ ok: true });
     } catch (e) {
       console.error(e);
