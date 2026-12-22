@@ -14,6 +14,8 @@ import ChatPanel from "../components/ChatPanel";
 import SearchBar from "../components/SearchBar";
 import ReassignModal from "../components/ReassignModal";
 import { getSocket } from "../lib/socket";
+import { createLatest, createLiveSync, shouldRetry } from "../lib/live-sync";
+import { createNotificationTracker, toNotification } from "../lib/notifications";
 import { CATEGORY_LIST, getCategory } from "../lib/categories";
 import { DASHBOARD_CATEGORY_IDS } from "../config/featureFlags";
 
@@ -107,8 +109,11 @@ function CategoryTabs({ activeId }) {
 
   useEffect(() => {
     let timer = null;
-    const load = () =>
-      Promise.all(
+    let live = null;
+    const latest = createLatest();
+    const load = () => {
+      const vigente = latest();
+      return Promise.all(
         DASHBOARD_CATEGORIES.map((c) =>
           axios
             .get(c.api("/samples/active-count"))
@@ -118,9 +123,18 @@ function CategoryTabs({ activeId }) {
               pending: Number(r.data?.pending) || 0,
               in_progress: Number(r.data?.in_progress) || 0,
             }])
-            .catch(() => [c.id, null])
+            .catch((e) => [c.id, null, shouldRetry(e)])
         )
-      ).then((entries) => setCounts(Object.fromEntries(entries)));
+      ).then((entries) => {
+        if (!vigente()) return true;
+        // Si una consulta falla se conserva el último conteo y se reintenta
+        const ok = entries.filter(([, v]) => v);
+        setCounts((prev) => ({ ...prev, ...Object.fromEntries(ok) }));
+        if (!entries.some(([, , retry]) => retry)) return true;
+        live?.retrySoon();
+        return false;
+      });
+    };
     const schedule = () => {
       clearTimeout(timer);
       timer = setTimeout(load, 400);
@@ -129,13 +143,13 @@ function CategoryTabs({ activeId }) {
     load();
     const socket = getSocket();
     const events = DASHBOARD_CATEGORIES.flatMap((c) =>
-      ["new-sample", "sample-status-changed", "sample-steps-updated", "sample-assigned"].map(c.evt)
+      ["new-sample", "sample-status-changed", "sample-steps-updated", "sample-assigned", "sample-deleted"].map(c.evt)
     );
     events.forEach((e) => socket.on(e, schedule));
-    const interval = setInterval(load, 30000);
+    live = createLiveSync({ socket, sync: load });
     return () => {
       clearTimeout(timer);
-      clearInterval(interval);
+      live.stop();
       events.forEach((e) => socket.off(e, schedule));
     };
   }, []);
@@ -377,8 +391,15 @@ function DashboardContent() {
     }
   }, [analystId, user, category]);
 
+  const liveRef = useRef(null); // createLiveSync del panel
+  const [latestList] = useState(createLatest);
+  const [latestUnread] = useState(createLatest);
+  const [latestNotifs] = useState(createLatest);
+  const trackerRef = useRef(null);
+
   const fetchSamples = useCallback(async (opts = {}) => {
     const silent = opts === true || opts?.silent === true;
+    const vigente = latestList(); // una respuesta vieja no debe pisar a una más nueva
     if (!silent) setLoading(true);
     try {
       const params = {};
@@ -391,10 +412,16 @@ function DashboardContent() {
       if (df) params.date_from = df;
       if (dt) params.date_to = dt;
       const res = await axios.get(category.api("/samples"), { params });
-      setSamples(res.data);
-    } catch (e) { console.error(e); }
+      if (vigente()) setSamples(res.data);
+      return true;
+    } catch (e) {
+      console.error(e);
+      if (!vigente() || !shouldRetry(e)) return true;
+      liveRef.current?.retrySoon();
+      return false;
+    }
     finally { if (!silent) setLoading(false); }
-  }, [analystId, plantaFilter, apiSearch, dateFrom, dateTo, category]);
+  }, [analystId, plantaFilter, apiSearch, dateFrom, dateTo, category, latestList]);
 
   useEffect(() => { fetchSamples(); }, [fetchSamples]);
 
@@ -408,6 +435,64 @@ function DashboardContent() {
   const addToastRef = useRef(addToast);
   useEffect(() => { fetchSamplesRef.current = fetchSamples; }, [fetchSamples]);
   useEffect(() => { addToastRef.current = addToast; }, [addToast]);
+
+  // ── Mensajes sin leer del operador ───────────────────────────────────────
+  const loadUnread = useCallback(async () => {
+    const vigente = latestUnread();
+    try {
+      const res = await axios.get(category.api("/chat/unread/counts"));
+      if (!vigente()) return true;
+      const map = {};
+      res.data.forEach(r => { map[r.muestra_id] = r.count; });
+      setUnreadChat(map);
+      return true;
+    } catch (e) {
+      if (!vigente() || !shouldRetry(e)) return true;
+      liveRef.current?.retrySoon();
+      return false;
+    }
+  }, [category, latestUnread]);
+
+  // ── Campana: muestras nuevas sin leer (noti=1 en la BD) ───────────────────
+  const loadNotifications = useCallback(async () => {
+    if (user?.role !== "analyst") return true;
+    const vigente = latestNotifs();
+    try {
+      const { data } = await axios.get(category.api("/ccr/notificaciones"));
+      if (!vigente()) return true;
+      // Avisa solo de las que el socket no avisó (llegaron durante un corte)
+      trackerRef.current?.unseen(data).forEach(n =>
+        addToastRef.current("info", `Nueva muestra: ${n.product_name}`, "Nueva muestra recibida")
+      );
+      setNotifications(data.map(toNotification));
+      setNewSampleIds(new Set(data.map(s => s.id)));
+      return true;
+    } catch (e) {
+      if (!vigente() || !shouldRetry(e)) return true;
+      liveRef.current?.retrySoon();
+      return false;
+    }
+  }, [user?.role, category, latestNotifs]);
+
+  // Carga inicial y respaldo del socket (al reconectar, al volver a la pestaña y cada 5 min)
+  useEffect(() => {
+    trackerRef.current = createNotificationTracker();
+    loadUnread();
+    loadNotifications();
+    const live = createLiveSync({
+      socket: getSocket(),
+      focusEveryMs: 60_000, // la lista del panel es pesada
+      sync: async () => {
+        const ok = await Promise.all([fetchSamplesRef.current({ silent: true }), loadUnread(), loadNotifications()]);
+        return ok.every(Boolean);
+      },
+    });
+    liveRef.current = live;
+    return () => {
+      live.stop();
+      liveRef.current = null;
+    };
+  }, [loadUnread, loadNotifications]);
 
   // ── Tiempo real: Socket.IO (Touch / cards / table) ───────────────────────
   useEffect(() => {
@@ -424,14 +509,7 @@ function DashboardContent() {
 
     const refreshChatCounts = () => {
       clearTimeout(chatTimer);
-      chatTimer = setTimeout(async () => {
-        try {
-          const res = await axios.get(category.api("/chat/unread/counts"));
-          const map = {};
-          res.data.forEach(r => { map[r.muestra_id] = r.count; });
-          setUnreadChat(map);
-        } catch { /* silent */ }
-      }, 200);
+      chatTimer = setTimeout(loadUnread, 200);
     };
 
     // Parche local inmediato (sin esperar red) + refetch silencioso de respaldo
@@ -480,7 +558,8 @@ function DashboardContent() {
         setNewSampleIds(prev => new Set([...prev, Number(payload.id)]));
       }
       refreshSilent();
-      if (user?.role === "analyst" && payload?.product_name) {
+      loadNotifications();
+      if (user?.role === "analyst" && payload?.product_name && trackerRef.current?.announce(payload.id)) {
         addToastRef.current(
           "info",
           `Nueva muestra: ${payload.product_name}`,
@@ -489,106 +568,47 @@ function DashboardContent() {
       }
     };
 
-    const onDismissedOrRestored = () => refreshSilent();
+    const onListChanged = () => refreshSilent();
+    // Un ticket editado o eliminado también puede estar en la campana
+    const onTicketChanged = () => { refreshSilent(); loadNotifications(); };
 
     const onDisplayChanged = (payload) => {
-      if (payload?.type === "chat" || payload?.type === "chat-read") {
+      // Lo que escribe el analista no cuenta como "sin leer" para el analista
+      if (payload?.type === "chat-read" || (payload?.type === "chat" && payload.sender_role !== "analyst")) {
         refreshChatCounts();
       }
-    };
-
-    const onVisibility = () => {
-      if (document.visibilityState === "visible") refreshSilent();
     };
 
     const listeners = [
       ["new-sample", onNewSample],
       ["sample-status-changed", onStatusChanged],
       ["sample-steps-updated", onStepsUpdated],
-      ["sample-dismissed", onDismissedOrRestored],
-      ["sample-restored", onDismissedOrRestored],
+      ["sample-dismissed", onListChanged],
+      ["sample-restored", onListChanged],
+      ["sample-assigned", onListChanged],
+      ["sample-edited", onTicketChanged],
+      ["sample-deleted", onTicketChanged],
+      ["notifications-read", loadNotifications],
       ["display-changed", onDisplayChanged],
     ];
     listeners.forEach(([name, fn]) => socket.on(category.evt(name), fn));
-    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       clearTimeout(debounceTimer);
       clearTimeout(chatTimer);
       listeners.forEach(([name, fn]) => socket.off(category.evt(name), fn));
-      document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [user?.role, category]);
+  }, [user?.role, category, loadUnread, loadNotifications]);
 
   // ── Helper: marcar IDs como leídas en la BD ──────────────────────────────
   const markRead = async (ids) => {
     if (!ids.length) return;
-    try { await axios.put(category.api("/ccr/notificaciones/leer"), { ids }); } catch { /* silent */ }
+    try { await axios.put(category.api("/ccr/notificaciones/leer"), { ids }); }
+    catch { liveRef.current?.retrySoon(); } // no se guardó: la campana vuelve a mostrarlas
   };
 
   /** El analista cerró con al menos un paso en fallido (no conformidad). */
   const sampleShowsAnalystRejection = (s) => (s?.steps || []).some(st => st.status === "failed");
-
-  // ── Cargar notificaciones no leídas desde la BD ───────────────────────────
-  const loadNotifications = useCallback(async () => {
-    if (user?.role !== "analyst") return;
-    try {
-      const res = await axios.get(category.api("/ccr/notificaciones"));
-      const unread = res.data;
-      setNotifications(unread.map(s => ({
-        id: s.id,
-        code: s.code,
-        codigo_orden: s.codigo_orden,
-        product_name: s.nombre_material || s.product_name,
-        created_at: s.created_at,
-      })));
-      setNewSampleIds(new Set(unread.map(s => s.id)));
-    } catch { /* silent */ }
-  }, [user, category]);
-
-  // Cargar al montar y cada vez que cambie el usuario
-  useEffect(() => { loadNotifications(); }, [loadNotifications]);
-
-  // Polling cada 5s: detectar nuevas notificaciones en la BD
-  useEffect(() => {
-    if (user?.role !== "analyst") return;
-    const interval = setInterval(async () => {
-      try {
-        const res = await axios.get(category.api("/ccr/notificaciones"));
-        const unread = res.data;
-        setNotifications(prev => {
-          const prevIds = new Set(prev.map(n => n.id));
-          const newOnes = unread.filter(s => !prevIds.has(s.id));
-          if (newOnes.length > 0) {
-            newOnes.forEach(s =>
-              addToastRef.current("info", `Nueva muestra: ${s.nombre_material || s.product_name}`, "Nueva muestra recibida")
-            );
-            fetchSamplesRef.current({ silent: true });
-          }
-          return unread.map(s => ({ id: s.id, code: s.code, codigo_orden: s.codigo_orden, product_name: s.nombre_material || s.product_name, created_at: s.created_at }));
-        });
-        setNewSampleIds(new Set(unread.map(s => s.id)));
-      } catch { /* silent */ }
-    }, 5000);
-    return () => clearInterval(interval);
-  }, [user, category]);
-
-
-
-  // Polling mensajes no leídos de chat (cada 10s)
-  useEffect(() => {
-    const load = async () => {
-      try {
-        const res = await axios.get(category.api("/chat/unread/counts"));
-        const map = {};
-        res.data.forEach(r => { map[r.muestra_id] = r.count; });
-        setUnreadChat(map);
-      } catch { /* silent */ }
-    };
-    load();
-    const interval = setInterval(load, 10000);
-    return () => clearInterval(interval);
-  }, [category]);
 
   // Handle filter changes from SearchBar
   const handleFilterChange = useCallback((filters) => {

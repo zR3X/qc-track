@@ -444,13 +444,18 @@ NODE_ENV=production
 - **Índices de búsqueda:** al arrancar se crean, si faltan, `idx_codigo_orden` e `idx_planta` en `Registo_ccr`, `pt_registro_ccr` y `micro_registro_ccr` (`ensureIndex` en `backend/lib/db-indexes.js`, idempotente; compara el nombre de tabla sin mayúsculas porque MySQL en Windows lo guarda en minúsculas). La consulta de la vista de planta usa `UPPER(TRIM(rc.planta))`, que no aprovecha el índice de planta; el de orden sí se usa (búsquedas por orden, etapas, duplicados).
 - Por eso `NewSampleModal` ya no depende solo de la lista local para detectar "nueva etapa": junta las etapas locales con la consulta `?orden=` filtrada a esta planta (`orderStagesInPlant` en `frontend/src/lib/order-stages.js`); con Continuar también la hace (sin aviso de otra planta ni espera).
 
-### Tiempo real sin polling (vista de planta)
+### Tiempo real sin polling (vista de planta y Dashboard)
 - **Regla:** lo rápido es el socket; el polling es solo respaldo. No agregar `setInterval` con peticiones: usar `createLiveSync` (`frontend/src/lib/live-sync.js`), que vuelve a pedir los datos al (re)conectar el socket, al volver a la pestaña, cada 20 s si el socket está caído (o si falló la última consulta, `retrySoon()`) y cada 5 min con el socket conectado.
 - `PublicStatus` lo usa para lista, confirmados y mensajes sin leer (antes 10–20 s cada uno: de 16 a 3 peticiones por minuto por pantalla); `useDataEpochSync` también. `createLatest()` descarta respuestas viejas que llegan tarde.
 - Como ya no hay polling que lo tape, **toda ruta que cambie algo visible en planta debe emitir su evento**. Se agregaron `chat-read-operator` `{ sampleId }` (el operador leyó el chat; no usa `display-changed / chat-read` porque ese apaga la alarma del tablero, que es del analista) y `sample-deleted` + `display-changed` al eliminar un ticket desde el panel de admin.
 - `display-changed` de tipo `chat` / `chat-read` solo actualiza los contadores de sin leer, no recarga la lista.
 - `ChatPanel` vuelve a entrar a su sala y pide los mensajes perdidos al reconectar.
-- Pendiente (siguen con polling): Dashboard (notificaciones 5 s, sin leer 10 s, contadores 30 s), historial público, tablero `/display`, presencia (30 s) y `app-version` (60 s).
+- **Dashboard** (lista, campana, sin leer y contadores de las pestañas; antes 26 peticiones por minuto, ahora 1): usa `createLiveSync` con `focusEveryMs: 60_000`, porque `GET /samples` devuelve todas las muestras y no conviene bajarla en cada cambio de ventana. `shouldRetry` evita reintentar cada 20 s con la sesión vencida (401).
+- **Campana:** se recarga con `new-sample`, `sample-edited`, `sample-deleted` y `notifications-read` `{ ids }` (evento nuevo de `PUT /ccr/notificaciones/leer`, para que se quite en todas las PCs). `createNotificationTracker` (`frontend/src/lib/notifications.js`) garantiza un solo aviso por muestra: el socket avisa al instante y la recarga solo avisa de las que llegaron durante un corte.
+- **Pendiente:** historial público, tablero `/display` (y su SSE), presencia (30 s) y `app-version` (60 s) siguen con polling. `Layout` y Dashboard bajan `GET /samples` completo con cada evento.
+
+### Logs de peticiones (PM2)
+`backend/lib/request-log.js` registra solo cambios (POST / PUT / DELETE, sin la presencia), errores (400 o más) y peticiones de más de 1 s, con estado y duración: `POST /api/new-sample 201 151 ms`. Tokens y `sid` salen como `***`. Para ver todas las peticiones: `LOG_REQUESTS=all` en el `.env` y reiniciar.
 
 ### Auto-refresh tras deploy (versión por build)
 - Cada `npm run build` genera una versión nueva (`__APP_VERSION__` en el bundle + `frontend/dist/version.json`, ver `frontend/vite.config.js`).

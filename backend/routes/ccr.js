@@ -240,10 +240,13 @@ function createCcrRouter(T = CATEGORIES.op) {
       if (!Array.isArray(ids) || ids.length === 0)
         return res.status(400).json({ error: "ids requeridos" });
       const placeholders = ids.map(() => "?").join(",");
-      await db.execute(
-        `UPDATE \`${T.registro}\` SET noti = 0 WHERE muestra_id IN (${placeholders})`,
+      const [result] = await db.execute(
+        `UPDATE \`${T.registro}\` SET noti = 0 WHERE noti = 1 AND muestra_id IN (${placeholders})`,
         ids
       );
+      if (result.affectedRows) {
+        req.app.get("io")?.emit(`${T.eventPrefix}notifications-read`, { ids: ids.map(Number) });
+      }
       res.json({ ok: true });
     } catch (e) {
       console.error(e);

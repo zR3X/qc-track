@@ -1,13 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { createLiveSync, createLatest } from "../src/lib/live-sync.js";
+import { createLiveSync, createLatest, shouldRetry } from "../src/lib/live-sync.js";
 
 const SEG = 1000;
 const MIN = 60 * SEG;
 
 // Socket, documento y ventana falsos: solo lo que usa createLiveSync
-function escenario(t, { connected = true, resultado = () => true } = {}) {
+function escenario(t, { connected = true, resultado = () => true, opciones = {} } = {}) {
   t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 1_000_000 });
   const socket = new EventEmitter();
   socket.connected = connected;
@@ -22,7 +22,7 @@ function escenario(t, { connected = true, resultado = () => true } = {}) {
   const win = objetivo();
   const estado = { veces: 0 };
   const live = createLiveSync({
-    socket, doc, win,
+    socket, doc, win, ...opciones,
     sync: async () => { estado.veces += 1; return resultado(estado.veces); },
   });
   t.after(() => live.stop());
@@ -72,6 +72,27 @@ test("volver a la pestaña sincroniza una vez aunque lleguen focus y visibilityc
   assert.equal(estado.veces, 2);
 });
 
+test("focusEveryMs: con datos pesados, cambiar de ventana seguido no vuelve a descargar", async (t) => {
+  const { win, socket, live, estado, avanzar } = escenario(t, { opciones: { focusEveryMs: MIN } });
+  await avanzar(10 * SEG);
+  win.emit("focus"); // recién cargado
+  assert.equal(estado.veces, 0);
+  await avanzar(MIN);
+  win.emit("focus");
+  assert.equal(estado.veces, 1);
+  win.emit("focus");
+  assert.equal(estado.veces, 1);
+  // Sin socket o con una falla pendiente sí vale la pena pedir de inmediato
+  await avanzar(2 * SEG);
+  live.retrySoon();
+  win.emit("focus");
+  assert.equal(estado.veces, 2);
+  await avanzar(2 * SEG);
+  socket.connected = false;
+  win.emit("focus");
+  assert.equal(estado.veces, 3);
+});
+
 test("ocultar la pestaña no sincroniza", async (t) => {
   const { doc, estado } = escenario(t);
   doc.visibilityState = "hidden";
@@ -112,4 +133,10 @@ test("createLatest: una respuesta vieja que llega tarde se descarta", () => {
   const segunda = latest();
   assert.equal(primera(), false);
   assert.equal(segunda(), true);
+});
+
+test("shouldRetry: una sesión vencida no se arregla reintentando; un fallo de red o del servidor sí", () => {
+  assert.equal(shouldRetry({ response: { status: 401 } }), false);
+  assert.equal(shouldRetry({ response: { status: 500 } }), true);
+  assert.equal(shouldRetry(new Error("Network Error")), true);
 });

@@ -108,6 +108,12 @@ function LayoutInner({ children }) {
       }, 300);
     };
 
+    // Los mensajes de chat no cambian estos contadores
+    const onDisplayChanged = (payload) => {
+      if (payload?.type === "chat" || payload?.type === "chat-read") return;
+      scheduleReload();
+    };
+
     load();
 
     const socket = getSocket();
@@ -118,14 +124,16 @@ function LayoutInner({ children }) {
       "sample-dismissed",
       "sample-restored",
       "sample-assigned",
-      "display-changed",
+      "sample-deleted",
     ];
     for (const ev of events) socket.on(ev, scheduleReload);
+    socket.on("display-changed", onDisplayChanged);
 
     return () => {
       cancelled = true;
       clearTimeout(debounceTimer);
       for (const ev of events) socket.off(ev, scheduleReload);
+      socket.off("display-changed", onDisplayChanged);
     };
   }, [user?.role]);
 

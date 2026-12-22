@@ -4,13 +4,15 @@
  */
 const CHECK_MS = 20_000;          // cada cuánto se revisa si hace falta sincronizar (sin red)
 const BACKUP_MS = 5 * 60_000;     // respaldo con el socket conectado
-const FOCUS_DEDUPE_MS = 1000;     // focus y visibilitychange llegan juntos
+const FOCUS_EVERY_MS = 1000;      // focus y visibilitychange llegan juntos
 
 /**
  * `sync` devuelve (o promete) false si no pudo sincronizar: se reintenta en la siguiente revisión.
  * Sincroniza al (re)conectar, al volver a la pestaña, cada 20 s sin socket y cada 5 min con él.
+ * `focusEveryMs`: para consultas pesadas, no repetirlas en cada cambio de ventana si ya hay datos
+ * recientes y el socket está conectado.
  */
-export function createLiveSync({ socket, sync, doc = document, win = window }) {
+export function createLiveSync({ socket, sync, focusEveryMs = FOCUS_EVERY_MS, doc = document, win = window }) {
   let lastSync = Date.now();
   let lastFocus = -Infinity;
   let retry = false;
@@ -27,7 +29,9 @@ export function createLiveSync({ socket, sync, doc = document, win = window }) {
   const onConnect = () => { run(); };
   const onVisible = () => {
     if (doc.visibilityState !== "visible") return;
-    if (Date.now() - lastFocus < FOCUS_DEDUPE_MS) return;
+    if (Date.now() - lastFocus < FOCUS_EVERY_MS) return;
+    const reciente = focusEveryMs > FOCUS_EVERY_MS && Date.now() - lastSync < focusEveryMs;
+    if (reciente && socket.connected && !retry) return;
     lastFocus = Date.now();
     run();
   };
@@ -59,3 +63,6 @@ export function createLatest() {
     return () => mine === current;
   };
 }
+
+/** Con la sesión vencida (401) reintentar cada 20 s no sirve: queda el respaldo de 5 min. */
+export const shouldRetry = (err) => err?.response?.status !== 401;

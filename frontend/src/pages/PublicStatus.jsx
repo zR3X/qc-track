@@ -1719,6 +1719,7 @@ function PublicStatusView() {
   const liveRef = useRef(null); // createLiveSync de esta vista
   const [latestList] = useState(createLatest);
   const [latestDismissed] = useState(createLatest);
+  const dismissedVersionRef = useRef(0); // sube con cada confirmación / restauración recibida
   const [latestUnread] = useState(createLatest);
   const dismissSample = useCallback((id) => {
     recentDismissRef.current.set(Number(id), Date.now());
@@ -1883,10 +1884,12 @@ function PublicStatusView() {
   // Se respetan unos segundos las confirmaciones locales cuyo POST aún no llega al servidor.
   const loadDismissed = useCallback(async () => {
     const vigente = latestDismissed();
+    const version = dismissedVersionRef.current;
     let server;
     try { server = await fetchServerDismissed(category); } catch { return false; }
+    if (!vigente()) return true; // ya hay otra consulta más nueva en camino
     // Si entretanto llegó una confirmación / restauración, esta lista ya es vieja: se vuelve a pedir
-    if (!server || !vigente()) return false;
+    if (!server || version !== dismissedVersionRef.current) return false;
     const now = Date.now();
     for (const [id, ts] of recentDismissRef.current) {
       if (now - ts < RECENT_DISMISS_MS) server.add(id);
@@ -1948,7 +1951,7 @@ function PublicStatusView() {
     };
 
     const handleDismissed = ({ id }) => {
-      latestDismissed();
+      dismissedVersionRef.current += 1;
       setDismissedIds(prev => {
         const next = new Set(prev);
         next.add(Number(id));
@@ -1964,7 +1967,7 @@ function PublicStatusView() {
     };
 
     const handleRestored = ({ id }) => {
-      latestDismissed();
+      dismissedVersionRef.current += 1;
       recentDismissRef.current.delete(Number(id));
       setDismissedIds(prev => {
         const next = new Set(prev);
@@ -1997,7 +2000,7 @@ function PublicStatusView() {
       listeners.forEach(([name, fn]) => socket.off(category.evt(name), fn));
       if (reloadTimerRef.current) clearTimeout(reloadTimerRef.current);
     };
-  }, [scheduleReload, category, dismissedKey, confirmedAtKey, latestDismissed]);
+  }, [scheduleReload, category, dismissedKey, confirmedAtKey]);
 
 
   const activityAt = (s) => {
