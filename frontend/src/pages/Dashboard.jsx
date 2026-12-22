@@ -15,6 +15,7 @@ import SearchBar from "../components/SearchBar";
 import ReassignModal from "../components/ReassignModal";
 import { getSocket } from "../lib/socket";
 import { createLatest, createLiveSync, shouldRetry } from "../lib/live-sync";
+import { parseActiveList } from "../lib/dashboard-list";
 import { createNotificationTracker, toNotification } from "../lib/notifications";
 import { CATEGORY_LIST, getCategory } from "../lib/categories";
 import { DASHBOARD_CATEGORY_IDS } from "../config/featureFlags";
@@ -268,8 +269,10 @@ function DashboardContent() {
   useDataEpochSync(category);
   const pinnedKey = category.storageKey("qc_pinned_ids");
   const { analystId } = useParams();
-  const [samples, setSamples] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [samples, setSamples] = useState([]); // todas menos las completadas
+  const [completedSamples, setCompletedSamples] = useState(null); // se piden al abrir su pestaña (null = sin pedir)
+  const [completedCount, setCompletedCount] = useState({ total: 0, mine: 0 });
+  const [loadingActive, setLoading] = useState(true);
   const [filter, setFilter] = useState("all");
   const [activeTab, setActiveTab] = useState("active"); // "active" | "recientes"
   const [plantaFilter, setPlantaFilter] = useState(() => {
@@ -393,26 +396,35 @@ function DashboardContent() {
 
   const liveRef = useRef(null); // createLiveSync del panel
   const [latestList] = useState(createLatest);
+  const [latestCompleted] = useState(createLatest);
   const [latestUnread] = useState(createLatest);
   const [latestNotifs] = useState(createLatest);
   const trackerRef = useRef(null);
 
-  const fetchSamples = useCallback(async (opts = {}) => {
+  // No enviar status al API — filtramos en cliente para tener conteos correctos
+  const listParams = useMemo(() => {
+    const params = {};
+    if (analystId) params.assigned_to = analystId;
+    if (plantaFilter?.trim()) params.planta = plantaFilter.trim();
+    if (apiSearch) params.search = apiSearch;
+    const df = typeof dateFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateFrom.trim()) ? dateFrom.trim() : "";
+    const dt = typeof dateTo === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateTo.trim()) ? dateTo.trim() : "";
+    if (df) params.date_from = df;
+    if (dt) params.date_to = dt;
+    return params;
+  }, [analystId, plantaFilter, apiSearch, dateFrom, dateTo]);
+
+  const fetchActive = useCallback(async (opts = {}) => {
     const silent = opts === true || opts?.silent === true;
     const vigente = latestList(); // una respuesta vieja no debe pisar a una más nueva
     if (!silent) setLoading(true);
     try {
-      const params = {};
-      // No enviar status al API — filtramos en cliente para tener conteos correctos
-      if (analystId) params.assigned_to = analystId;
-      if (plantaFilter?.trim()) params.planta = plantaFilter.trim();
-      if (apiSearch) params.search = apiSearch;
-      const df = typeof dateFrom === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateFrom.trim()) ? dateFrom.trim() : "";
-      const dt = typeof dateTo === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateTo.trim()) ? dateTo.trim() : "";
-      if (df) params.date_from = df;
-      if (dt) params.date_to = dt;
-      const res = await axios.get(category.api("/samples"), { params });
-      if (vigente()) setSamples(res.data);
+      const res = await axios.get(category.api("/samples"), { params: { ...listParams, vista: "activas" } });
+      if (vigente()) {
+        const { samples: activas, completed } = parseActiveList(res.data, user?.id);
+        setSamples(activas);
+        setCompletedCount(completed);
+      }
       return true;
     } catch (e) {
       console.error(e);
@@ -421,9 +433,35 @@ function DashboardContent() {
       return false;
     }
     finally { if (!silent) setLoading(false); }
-  }, [analystId, plantaFilter, apiSearch, dateFrom, dateTo, category, latestList]);
+  }, [listParams, category, latestList, user?.id]);
 
-  useEffect(() => { fetchSamples(); }, [fetchSamples]);
+  // Son miles: solo se bajan con su pestaña abierta
+  const fetchCompleted = useCallback(async () => {
+    const vigente = latestCompleted();
+    try {
+      const res = await axios.get(category.api("/samples"), { params: { ...listParams, vista: "completadas" } });
+      if (vigente()) setCompletedSamples(res.data);
+      return true;
+    } catch (e) {
+      console.error(e);
+      if (!vigente()) return true;
+      setCompletedSamples(prev => prev || []);
+      if (!shouldRetry(e)) return true;
+      liveRef.current?.retrySoon();
+      return false;
+    }
+  }, [listParams, category, latestCompleted]);
+
+  const fetchSamples = useCallback(async (opts = {}) => {
+    const ok = await Promise.all([fetchActive(opts), activeTab === "recientes" ? fetchCompleted() : true]);
+    return ok.every(Boolean);
+  }, [fetchActive, fetchCompleted, activeTab]);
+
+  useEffect(() => { fetchActive(); }, [fetchActive]);
+  // Con otros filtros la lista guardada ya no sirve
+  useEffect(() => { setCompletedSamples(null); }, [fetchCompleted]);
+  useEffect(() => { if (activeTab === "recientes") fetchCompleted(); }, [activeTab, fetchCompleted]);
+  const loading = loadingActive || (activeTab === "recientes" && completedSamples === null);
 
   // Persistir filtro de planta
   useEffect(() => {
@@ -481,7 +519,7 @@ function DashboardContent() {
     loadNotifications();
     const live = createLiveSync({
       socket: getSocket(),
-      focusEveryMs: 60_000, // la lista del panel es pesada
+      focusEveryMs: 60_000, // con "Completadas" abierta la lista es pesada
       sync: async () => {
         const ok = await Promise.all([fetchSamplesRef.current({ silent: true }), loadUnread(), loadNotifications()]);
         return ok.every(Boolean);
@@ -741,7 +779,7 @@ function DashboardContent() {
 
   const displaySamples = useMemo(() => {
     if (activeTab === "recientes") {
-      return [...samples]
+      return (completedSamples || [])
         .filter(s => s.status === "completed")
         .sort((a, b) => new Date(b.updated_at || b.created_at) - new Date(a.updated_at || a.created_at));
     }
@@ -752,7 +790,7 @@ function DashboardContent() {
       base = base.filter(s => s.assigned_to == null);
     }
     return [...base].sort((a, b) => new Date(b.created_at) - new Date(a.created_at));
-  }, [samples, filter, activeTab, analystId, apiSearch]);
+  }, [samples, completedSamples, filter, activeTab, analystId, apiSearch]);
 
   const counts = useMemo(() => {
     let active = samples.filter(s => s.status !== "completed");
@@ -924,11 +962,7 @@ function DashboardContent() {
             key: "recientes",
             label: "Completadas",
             Icon: CheckCircle2,
-            count: samples.filter(s => {
-              if (s.status !== "completed") return false;
-              if (user?.role === "analyst" && !analystId) return Number(s.assigned_to) === Number(user.id);
-              return true;
-            }).length,
+            count: user?.role === "analyst" && !analystId ? completedCount.mine : completedCount.total,
           },
         ].map(({ key, label, Icon, count }) => {
           const active = activeTab === key;

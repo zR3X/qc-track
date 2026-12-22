@@ -269,7 +269,7 @@ Tercera categoría: solicitudes de análisis microbiológico. **Solo el jefe de 
 | PT | `/api/pt` | `POST /api/pt/new-sample`, `GET /api/pt/samples/public`, `GET /api/pt/ccr/plantas` |
 | Microbiología | `/api/micro` | `POST /api/micro/new-sample/auth`, `POST /api/micro/new-sample`, `GET /api/micro/samples/public` |
 
-- `GET {base}/samples/active-count` — `{ count, pending, in_progress, unassigned }` de los tickets activos (pendiente / en proceso), para las tarjetas de categoría del Dashboard.
+- `GET {base}/samples/active-count` — `{ count, pending, in_progress, unassigned, unassigned_open }` de los tickets activos (pendiente / en proceso), para las tarjetas de categoría del Dashboard.
 - Los nombres de tabla solo salen de esa lista fija; nunca de datos del usuario.
 - Fuera de alcance por ahora (solo OP): `DisplayBoard`, Analíticas, Auditoría, contadores del menú lateral y `ConfirmacionesJT`.
 
@@ -450,9 +450,16 @@ NODE_ENV=production
 - Como ya no hay polling que lo tape, **toda ruta que cambie algo visible en planta debe emitir su evento**. Se agregaron `chat-read-operator` `{ sampleId }` (el operador leyó el chat; no usa `display-changed / chat-read` porque ese apaga la alarma del tablero, que es del analista) y `sample-deleted` + `display-changed` al eliminar un ticket desde el panel de admin.
 - `display-changed` de tipo `chat` / `chat-read` solo actualiza los contadores de sin leer, no recarga la lista.
 - `ChatPanel` vuelve a entrar a su sala y pide los mensajes perdidos al reconectar.
-- **Dashboard** (lista, campana, sin leer y contadores de las pestañas; antes 26 peticiones por minuto, ahora 1): usa `createLiveSync` con `focusEveryMs: 60_000`, porque `GET /samples` devuelve todas las muestras y no conviene bajarla en cada cambio de ventana. `shouldRetry` evita reintentar cada 20 s con la sesión vencida (401).
+- **Dashboard** (lista, campana, sin leer y contadores de las pestañas; antes 26 peticiones por minuto, ahora 1): usa `createLiveSync` con `focusEveryMs: 60_000`, para no recargar en cada cambio de ventana (con "Completadas" abierta la lista es pesada). `shouldRetry` evita reintentar cada 20 s con la sesión vencida (401).
 - **Campana:** se recarga con `new-sample`, `sample-edited`, `sample-deleted` y `notifications-read` `{ ids }` (evento nuevo de `PUT /ccr/notificaciones/leer`, para que se quite en todas las PCs). `createNotificationTracker` (`frontend/src/lib/notifications.js`) garantiza un solo aviso por muestra: el socket avisa al instante y la recarga solo avisa de las que llegaron durante un corte.
-- **Pendiente:** historial público, tablero `/display` (y su SSE), presencia (30 s) y `app-version` (60 s) siguen con polling. `Layout` y Dashboard bajan `GET /samples` completo con cada evento.
+- **Pendiente:** historial público, tablero `/display` (y su SSE), presencia (30 s) y `app-version` (60 s) siguen con polling.
+
+### Dashboard: activas aparte de completadas
+Antes el menú y la tabla bajaban cada uno todas las muestras (9.1 MB) con cada evento; casi todas son completadas.
+- `GET {base}/samples?vista=activas` → `{ samples, completed: { total, mine } }`: todo menos completadas, más cuántas completadas hay con los mismos filtros (`mine` = del usuario de la sesión, para la pestaña "Completadas" del analista). 64 KB en producción.
+- `GET {base}/samples?vista=completadas` → arreglo. El Dashboard la pide solo con esa pestaña abierta. Sin `vista` responde la lista completa, como antes.
+- `parseActiveList` (`frontend/src/lib/dashboard-list.js`) acepta también el arreglo completo: entre `deploy.bat` y `ACTUALIZAR.bat` el frontend nuevo habla con el servidor viejo.
+- Menú (`Layout`): "tickets sin tomar" sale de `unassigned_open` en `GET /samples/active-count` (abiertos sin analista, con rechazados); los conteos por analista, de `/users/analysts`.
 
 ### Logs de peticiones (PM2)
 `backend/lib/request-log.js` registra solo cambios (POST / PUT / DELETE, sin la presencia), errores (400 o más) y peticiones de más de 1 s, con estado y duración: `POST /api/new-sample 201 151 ms`. Tokens y `sid` salen como `***`. Para ver todas las peticiones: `LOG_REQUESTS=all` en el `.env` y reiniciar.

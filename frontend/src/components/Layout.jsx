@@ -64,33 +64,21 @@ function LayoutInner({ children }) {
 
     const load = async () => {
       try {
-        const [analystsRes, samplesRes] = await Promise.all([
+        const [analystsRes, countRes] = await Promise.all([
           axios.get("/api/users/analysts"),
-          axios.get("/api/samples").catch(() => ({ data: [] })),
+          axios.get("/api/samples/active-count").catch(() => null),
         ]);
         if (cancelled) return;
 
-        const samples = samplesRes.data || [];
-        const counts = {};
-        let tickets = 0;
-        for (const s of samples) {
-          if (!["pending", "in_progress", "rejected"].includes(s.status)) continue;
-          // Dashboard: solo los disponibles (sin analista), igual que su pestaña Activas
-          if (s.assigned_to == null) {
-            tickets += 1;
-          } else {
-            const key = String(s.assigned_to);
-            counts[key] = (counts[key] || 0) + 1;
-          }
-        }
-        setActiveTickets(tickets);
+        // Dashboard: solo los disponibles (sin analista), igual que su pestaña Activas
+        if (countRes) setActiveTickets(Number(countRes.data?.unassigned_open) || 0);
 
         // Tickets abiertos del analista (pendiente, en proceso y rechazado): igual que la pestaña Activas de su página
         setAnalysts(
           (analystsRes.data || []).map(a => ({
             ...a,
             name: shortPersonName(a.name),
-            active_count: Math.max(Number(a.active_count) || 0, counts[String(a.id)] || 0),
+            active_count: Number(a.active_count) || 0,
           }))
         );
       } catch {

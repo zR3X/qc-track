@@ -358,17 +358,20 @@ function createSamplesRouter(T = CATEGORIES.op) {
   router.get("/active-count", authMiddleware(["admin", "analyst"]), async (req, res) => {
     try {
       const [[row]] = await db.execute(
-        `SELECT COUNT(*) AS count,
+        `SELECT SUM(estado <> 'rechazada') AS count,
                 SUM(estado = 'pendiente') AS pending,
                 SUM(estado = 'en_proceso') AS in_progress,
-                SUM(asignado_a IS NULL) AS unassigned
-         FROM \`${T.muestras}\` WHERE estado IN ('pendiente', 'en_proceso')`
+                SUM(estado <> 'rechazada' AND asignado_a IS NULL) AS unassigned,
+                SUM(asignado_a IS NULL) AS unassigned_open
+         FROM \`${T.muestras}\` WHERE estado IN ('pendiente', 'en_proceso', 'rechazada')`
       );
       res.json({
         count: Number(row?.count) || 0,
         pending: Number(row?.pending) || 0,
         in_progress: Number(row?.in_progress) || 0,
         unassigned: Number(row?.unassigned) || 0,
+        // Con rechazados: tickets abiertos que nadie ha tomado (contador del menú)
+        unassigned_open: Number(row?.unassigned_open) || 0,
       });
     } catch (e) {
       console.error(e);
@@ -582,13 +585,46 @@ function createSamplesRouter(T = CATEGORIES.op) {
   });
 
   // ── AUTENTICADO: listar todas las muestras ────────────────────────────────
+  // `vista=activas`: todo menos completadas + cuántas completadas hay (`{ samples, completed }`).
+  // `vista=completadas`: solo completadas. Sin `vista`: la lista completa.
   router.get("/", authMiddleware(["admin", "analyst"]), async (req, res) => {
     try {
-      const { status, search, assigned_to, planta: plantaRaw, date_from: dateFromRaw, date_to: dateToRaw } = req.query;
+      const { status, search, assigned_to, vista, planta: plantaRaw, date_from: dateFromRaw, date_to: dateToRaw } = req.query;
       const planta = normalizePlantaQuery(plantaRaw);
       const dateFrom = normalizeDateQuery(dateFromRaw);
       const dateTo = normalizeDateQuery(dateToRaw);
-      let query = `
+      let where = "WHERE 1=1";
+      const params = [];
+      if (status && status !== "all") {
+        where += " AND m.estado = ?";
+        params.push(ESTADO_MUESTRA[status] || status);
+      }
+      if (assigned_to) {
+        where += " AND m.asignado_a = ?";
+        params.push(assigned_to);
+      }
+      if (planta) {
+        where += " AND UPPER(TRIM(rc.planta)) = UPPER(?)";
+        params.push(planta);
+      }
+      if (dateFrom) {
+        where += " AND DATE(m.creado_en) >= ?";
+        params.push(dateFrom);
+      }
+      if (dateTo) {
+        where += " AND DATE(m.creado_en) <= ?";
+        params.push(dateTo);
+      }
+      if (search) {
+        const like = `%${search}%`;
+        where += ` AND (m.nombre_producto LIKE ? OR m.codigo LIKE ? OR rc.codigo_orden LIKE ? OR rc.nombre_material LIKE ? OR rc.codigo_material LIKE ? OR rc.codigo_reactor LIKE ?)`;
+        params.push(like, like, like, like, like, like);
+      }
+      const soloVista =
+        vista === "activas" ? " AND NOT (m.estado <=> 'completada')" :
+        vista === "completadas" ? " AND m.estado = 'completada'" : "";
+
+      const [samples] = await db.execute(`
         SELECT m.*, u.nombre as assigned_name, c.nombre as created_by_name,
                jt.nombre as jt_name,
                rc.codigo_orden, rc.grupo_turno, rc.numero_empleado,
@@ -600,41 +636,20 @@ function createSamplesRouter(T = CATEGORIES.op) {
         LEFT JOIN usuarios c ON m.creado_por = c.id
         LEFT JOIN usuarios jt ON m.aprobado_por = jt.id
         LEFT JOIN ${T.registro} rc ON rc.muestra_id = m.id
-        WHERE 1=1
-      `;
-      const params = [];
-      if (status && status !== "all") {
-        query += " AND m.estado = ?";
-        params.push(ESTADO_MUESTRA[status] || status);
-      }
-      if (assigned_to) {
-        query += " AND m.asignado_a = ?";
-        params.push(assigned_to);
-      }
-      if (planta) {
-        query += " AND UPPER(TRIM(rc.planta)) = UPPER(?)";
-        params.push(planta);
-      }
-      if (dateFrom) {
-        query += " AND DATE(m.creado_en) >= ?";
-        params.push(dateFrom);
-      }
-      if (dateTo) {
-        query += " AND DATE(m.creado_en) <= ?";
-        params.push(dateTo);
-      }
-      if (search) {
-        const like = `%${search}%`;
-        query += ` AND (m.nombre_producto LIKE ? OR m.codigo LIKE ? OR rc.codigo_orden LIKE ? OR rc.nombre_material LIKE ? OR rc.codigo_material LIKE ? OR rc.codigo_reactor LIKE ?)`;
-        params.push(like, like, like, like, like, like);
-      }
-      query += " ORDER BY m.creado_en DESC";
-
-      const [samples] = await db.execute(query, params);
+        ${where}${soloVista}
+        ORDER BY m.creado_en DESC, m.id DESC
+      `, params);
       const stepsMap = await getStepsForSamples(samples.map(s => s.id));
       const result = samples.map(s => ({ ...toApiSample(s), approved_by_name: s.jt_name || null, steps: stepsMap[s.id] || [] }));
+      if (vista !== "activas") return res.json(result);
 
-      res.json(result);
+      const [[done]] = await db.execute(`
+        SELECT COUNT(*) AS total, SUM(m.asignado_a = ?) AS mine
+        FROM ${T.muestras} m
+        LEFT JOIN ${T.registro} rc ON rc.muestra_id = m.id
+        ${where} AND m.estado = 'completada'
+      `, [req.user.id, ...params]);
+      res.json({ samples: result, completed: { total: Number(done.total) || 0, mine: Number(done.mine) || 0 } });
     } catch (e) {
       console.error(e);
       res.status(500).json({ error: "Error del servidor" });
